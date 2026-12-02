@@ -70,7 +70,7 @@ flowchart LR
 
 | Component | Implementation |
 |---|---|
-| Hosting | Azure Container Apps, South India region, always-on (min 1 replica), managed TLS |
+| Hosting | Azure Container Apps, South India region, always-on, one replica (so the in-memory rate limits are exact), managed TLS |
 | Image | [`voice-assistant/Dockerfile`](voice-assistant/Dockerfile): Python 3.11 slim, pinned dependencies, embedding model baked in for offline RAG |
 | Registry | Azure Container Registry, tagged by commit SHA and `latest` |
 | CI/CD | [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml): tests must pass ([`ci.yml`](.github/workflows/ci.yml), also run on every pull request), then build on ACR, roll out a new Container Apps revision on every push to `main` (or on demand via **Run workflow**), and verify it is live |
@@ -118,6 +118,11 @@ Users are invite-only: there is no sign-up. Accounts live in the `YODHA_USERS` G
 Remove a user by deleting their entry and redeploying; tokens they already hold stop working as soon as the new revision is live. Rotating `YODHA_AUTH_SECRET` signs everyone out. Optional settings: `YODHA_RATE_LIMIT_PER_MIN` (default 120), `YODHA_TOKEN_TTL` (seconds, default 12 h), `LLM_TIMEOUT_S` (per Gemini call, default 30), `ALLOWED_ORIGINS` (only if another site must call the API), `ENABLE_DEBUG=1`.
 
 Run the security tests: `pip install -r voice-assistant/requirements.txt pytest httpx && pytest voice-assistant/tests`
+
+**Measuring speed and retrieval** (`voice-assistant/eval/`):
+
+- `latency.py` asks the deployed service a set of questions ([`questions_te.txt`](voice-assistant/eval/questions_te.txt)) and reports the median and 95th percentile of the time to the first answer piece, to the first audio, and to the whole answer: `YODHA_PASSWORD=... python voice-assistant/eval/latency.py --url https://<app> --email <you>`.
+- `retrieval.py make` writes a Telugu test question for each of a sample of manual sections (review them before use); `retrieval.py score` reports how often the right section is found (hit@1, hit@3) and how often it is close enough to reach the model, with and without the translation retry.
 
 ---
 

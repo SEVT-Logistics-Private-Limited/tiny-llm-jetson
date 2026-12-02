@@ -81,6 +81,9 @@ jobs:
               "yodha-auth-secret=$YODHA_AUTH_SECRET" \
             --output none
 
+      # One replica: the rate limiter and login lockout count in memory, so a second replica
+      # would double every limit. One replica (uvicorn's thread pool) carries this invite-only
+      # service; to scale out, move the counts to a shared store first.
       # A running revision keeps the secret values it started with, and Container Apps only
       # starts a new revision when the template changes. The run-unique suffix forces a new
       # revision on every run, so re-runs and manual runs of the same commit apply new secrets.
@@ -92,6 +95,7 @@ jobs:
             --image ${{ secrets.ACR_NAME }}.azurecr.io/telugu-voice-ai:${{ github.sha }} \
             --revision-suffix "gh${{ github.run_id }}-${{ github.run_attempt }}" \
             --min-replicas 1 \
+            --max-replicas 1 \
             --set-env-vars \
               GEMINI_API_KEY=secretref:gemini-api-key \
               YODHA_USERS=secretref:yodha-users \

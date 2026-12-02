@@ -226,3 +226,35 @@ def test_gemini_client_has_a_timeout():
 
 def test_root_reports_app_version():
     assert client.get("/").json()["version"] == api.app.version
+
+
+# ── Content-Security-Policy without inline code ──────────────────────────────
+def test_csp_allows_no_inline_code():
+    assert "unsafe-inline" not in auth.CONTENT_SECURITY_POLICY
+    assert "script-src 'self'" in auth.CONTENT_SECURITY_POLICY
+
+
+def test_page_has_no_inline_script_style_or_handlers():
+    import re
+    html = open(os.path.join(os.path.dirname(HERE), "telugu_assistant.html"), encoding="utf-8").read()
+    assert "<style" not in html and not re.search(r"<script(?![^>]*\bsrc=)", html)
+    assert not re.search(r"\son[a-z]+\s*=", html) and 'style="' not in html
+
+
+def test_every_button_action_exists_in_the_script():
+    import re
+    base = os.path.dirname(HERE)
+    html = open(os.path.join(base, "telugu_assistant.html"), encoding="utf-8").read()
+    js = open(os.path.join(base, "static", "assistant.js"), encoding="utf-8").read()
+    actions = set(re.findall(r'data-action="(\w+)"', html))
+    table = re.search(r"const ACTIONS = \{([^}]*)\}", js).group(1)
+    assert actions and actions <= {a.strip() for a in table.split(",")}
+    assert all(re.search(rf"function {a}\(", js) for a in actions)
+
+
+def test_static_files_are_served_and_revalidated():
+    for path, kind in (("/static/assistant.js", "javascript"), ("/static/assistant.css", "css")):
+        r = client.get(path)
+        assert r.status_code == 200 and kind in r.headers["content-type"]
+        assert r.headers["cache-control"] == "no-cache"
+        assert r.headers["Content-Security-Policy"] == auth.CONTENT_SECURITY_POLICY

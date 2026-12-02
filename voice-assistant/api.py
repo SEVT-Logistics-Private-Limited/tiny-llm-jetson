@@ -5,6 +5,7 @@ from gtts import gTTS
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from typing import List, Literal, Optional
 from datetime import datetime
@@ -425,6 +426,20 @@ app.add_middleware(auth.SecurityHeadersMiddleware)   # added last = outermost: c
 
 DEBUG_ENABLED = os.environ.get("ENABLE_DEBUG") == "1"
 
+# The page's script and styles are separate files (the Content-Security-Policy allows no
+# inline code). "no-cache" makes browsers revalidate them (cheap, by ETag), so a deploy never
+# leaves an old script running against a new page.
+ASSISTANT_HTML = os.environ.get("ASSISTANT_HTML", "/home/azureuser/telugu_assistant.html")
+STATIC_DIR = os.environ.get("STATIC_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "static"))
+
+class _RevalidatedStatic(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+app.mount("/static", _RevalidatedStatic(directory=STATIC_DIR, check_dir=False), name="static")
+
 # Request size limits — bound cost and memory per request.
 HISTORY_TURNS = 8                 # messages sent to the LLM and echoed back to the client
 MAX_TEXT_CHARS = 2_000
@@ -491,7 +506,7 @@ def health():
 @app.get("/assistant")
 def assistant():
     return FileResponse(
-        "/home/azureuser/telugu_assistant.html",
+        ASSISTANT_HTML,
         headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"}
     )
 
