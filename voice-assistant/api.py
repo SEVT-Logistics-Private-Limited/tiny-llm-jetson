@@ -28,6 +28,27 @@ gemini_client = google_genai.Client(
 LLM_MODELS = [m.strip() for m in os.environ.get(
     "LLM_MODELS", "gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite").split(",") if m.strip()]
 
+# Gemini 3 Flash models think before answering unless told not to, which delayed the first
+# word by several seconds. A voice assistant needs the first word fast, so thinking is kept to
+# the minimum. LLM_THINKING_LEVEL = minimal | low | medium | high, or "default" for the model's own.
+LLM_THINKING_LEVEL = os.environ.get("LLM_THINKING_LEVEL", "minimal").strip().upper()
+_NO_THINKING_CONFIG = set()   # models that rejected thinking_config (the request is then sent without it)
+
+def _gen_config(max_output_tokens, model):
+    kw = {"max_output_tokens": max_output_tokens}
+    if LLM_THINKING_LEVEL not in ("", "DEFAULT") and model not in _NO_THINKING_CONFIG:
+        kw["thinking_config"] = genai_types.ThinkingConfig(thinking_level=LLM_THINKING_LEVEL)
+    return genai_types.GenerateContentConfig(**kw)
+
+def _rejects_thinking(model, exc):
+    """True (and remembered) when a model refused the thinking setting, so the call is retried
+    once without it instead of falling through to the next model."""
+    if "thinking" in str(exc).lower() and model not in _NO_THINKING_CONFIG:
+        print(f"llm: model={model} rejected thinking_config ({type(exc).__name__}); sending without it")
+        _NO_THINKING_CONFIG.add(model)
+        return True
+    return False
+
 import threading
 
 _embed_model = None
@@ -78,14 +99,14 @@ def _extract_text_from_response(resp):
     return None
 
 
-def _llm_call_with_fallback(contents, config, context_label="llm", models=None):
+def _llm_call_with_fallback(contents, max_output_tokens, context_label="llm", models=None):
     """Call generate_content with model fallback + 1 retry on transient ServerErrors.
     Returns (text, model_used) or (None, None)."""
     for model in (models or LLM_MODELS):
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 resp = gemini_client.models.generate_content(
-                    model=model, contents=contents, config=config
+                    model=model, contents=contents, config=_gen_config(max_output_tokens, model)
                 )
                 txt = _extract_text_from_response(resp)
                 if txt:
@@ -100,6 +121,8 @@ def _llm_call_with_fallback(contents, config, context_label="llm", models=None):
                 break  # empty text — don't retry, try next model
             except Exception as e:
                 err_type = type(e).__name__
+                if "ClientError" in err_type and _rejects_thinking(model, e):
+                    continue
                 if "ServerError" in err_type and attempt == 0:
                     print(f"{context_label}: ServerError (model={model}), retrying after 1s...")
                     time.sleep(1)
@@ -117,7 +140,7 @@ def gemini_translate(text, source_lang, target_lang):
     prompt = f"Translate the following text from {source_lang} to {target_lang}. Return only the translated text, no explanations.\n\nText: {text}"
     txt, _ = _llm_call_with_fallback(
         contents=prompt,
-        config=genai_types.GenerateContentConfig(max_output_tokens=500),
+        max_output_tokens=500,
         context_label="gemini_translate",
         models=TRANSLATE_MODELS,
     )
@@ -213,7 +236,7 @@ def gemini_stt(audio_bytes, mime_type="audio/webm"):
     ]
     txt, _ = _llm_call_with_fallback(
         contents=contents,
-        config=genai_types.GenerateContentConfig(max_output_tokens=200),
+        max_output_tokens=200,
         context_label="gemini_stt"
     )
     return txt.strip() if txt else ""
@@ -299,7 +322,7 @@ def _build_contents(messages):
 def telugu_llm(messages):
     raw, model_used = _llm_call_with_fallback(
         contents=_build_contents(messages),
-        config=genai_types.GenerateContentConfig(max_output_tokens=500),
+        max_output_tokens=500,
         context_label="telugu_llm"
     )
     if raw:
@@ -313,18 +336,21 @@ def telugu_llm_stream(messages):
     while nothing has been sent yet; a failure mid-answer keeps what was already produced.
     Yields nothing if every model fails."""
     contents = _build_contents(messages)
-    config = genai_types.GenerateContentConfig(max_output_tokens=500)
     for model in LLM_MODELS:
         produced = False
-        try:
-            for chunk in gemini_client.models.generate_content_stream(
-                    model=model, contents=contents, config=config):
-                piece = _extract_text_from_response(chunk)
-                if piece:
-                    produced = True
-                    yield piece
-        except Exception as e:
-            print(f"telugu_llm_stream: error (model={model}, mid_answer={produced}, {type(e).__name__}): {e}")
+        for _ in range(2):   # the second pass only runs if the model rejected the thinking setting
+            try:
+                for chunk in gemini_client.models.generate_content_stream(
+                        model=model, contents=contents, config=_gen_config(500, model)):
+                    piece = _extract_text_from_response(chunk)
+                    if piece:
+                        produced = True
+                        yield piece
+            except Exception as e:
+                if not produced and "ClientError" in type(e).__name__ and _rejects_thinking(model, e):
+                    continue
+                print(f"telugu_llm_stream: error (model={model}, mid_answer={produced}, {type(e).__name__}): {e}")
+            break
         if produced:
             print(f"telugu_llm_stream: response from model={model}")
             return
@@ -333,19 +359,24 @@ def telugu_llm_stream(messages):
 # A piece is sent for speech once it ends a sentence (or line) and is long enough to sound
 # natural. Requiring whitespace after the full stop keeps decimals like 3.5 together.
 _SENTENCE_END = re.compile(r'[.!?।]["\')\]]*\s+|\n+')
+# The first piece may also end at a comma: it is spoken while the rest is still being written,
+# so the listener hears the answer start sooner. Later pieces keep whole sentences.
+_FIRST_PIECE_END = re.compile(r'[.!?।,]["\')\]]*\s+|\n+')
 MIN_SPEECH_CHARS = 40
+FIRST_SPEECH_CHARS = 12
 
-def split_sentences(pieces, min_chars=MIN_SPEECH_CHARS):
+def split_sentences(pieces, min_chars=MIN_SPEECH_CHARS, first_min_chars=FIRST_SPEECH_CHARS):
     """Group streamed text pieces into speakable segments."""
-    buf = ""
+    buf, first = "", True
     for piece in pieces:
         buf += piece
         while True:
-            cut = next((m.end() for m in _SENTENCE_END.finditer(buf) if m.end() >= min_chars), None)
+            pattern, least = (_FIRST_PIECE_END, first_min_chars) if first else (_SENTENCE_END, min_chars)
+            cut = next((m.end() for m in pattern.finditer(buf) if m.end() >= least), None)
             if cut is None:
                 break
             yield buf[:cut]
-            buf = buf[cut:]
+            buf, first = buf[cut:], False
     if buf.strip():
         yield buf
 
@@ -661,19 +692,29 @@ def _conversation_events(get_user_text, history, label):
             return
         yield _sse({"type": "transcript", "text": user_text})
 
-        first_ms, raw = None, ""
+        first_ms, raw, rag_ms, llm_first_ms = None, "", None, None
         instant = check_instant(user_text, ctx)
         if instant:
             response_text = instant
             yield _sse({"type": "chunk", "text": instant})
         else:
             try:
+                t_rag = time.monotonic()
                 manual_ctx = retrieve_manual_context(user_text)
+                rag_ms = int((time.monotonic() - t_rag) * 1000)
                 msgs = [{"role": "system", "content": build_system(ctx, manual_ctx)}]
                 for m in (history or [])[-HISTORY_TURNS:]:
                     msgs.append({"role": m.role, "content": m.content})
                 msgs.append({"role": "user", "content": user_text})
-                for segment in split_sentences(telugu_llm_stream(msgs)):
+
+                def timed(pieces):
+                    nonlocal llm_first_ms
+                    for p in pieces:
+                        if llm_first_ms is None:
+                            llm_first_ms = int((time.monotonic() - t0) * 1000)
+                        yield p
+
+                for segment in split_sentences(timed(telugu_llm_stream(msgs))):
                     raw += segment
                     shown = clean_for_display(segment)
                     if shown:
@@ -692,7 +733,8 @@ def _conversation_events(get_user_text, history, label):
         hist.append({"role": "user", "content": user_text})
         hist.append({"role": "assistant", "content": response_text})
         yield _sse({"type": "done", "history": hist[-HISTORY_TURNS:]})
-        print("timing: " + json.dumps({"endpoint": label, "instant": bool(instant), "first_chunk_ms": first_ms,
+        print("timing: " + json.dumps({"endpoint": label, "instant": bool(instant), "rag_ms": rag_ms,
+              "llm_first_token_ms": llm_first_ms, "first_chunk_ms": first_ms,
               "total_ms": int((time.monotonic() - t0) * 1000)}), flush=True)
     except Exception as e:
         print(f"ERROR in {label} ({type(e).__name__}: {e}):\n{traceback.format_exc()}")

@@ -102,6 +102,60 @@ def test_llm_stream_does_not_restart_after_partial_answer(monkeypatch):
     assert list(api.telugu_llm_stream(MSGS)) == ["సగం జవాబు"] and fake.called == ["a"]
 
 
+# ── Thinking kept to a minimum (time to first word) ──────────────────────────
+class ClientError(Exception):
+    """Stands in for google.genai.errors.ClientError (matched by name, like the real one)."""
+
+
+def test_requests_ask_for_minimal_thinking(monkeypatch):
+    monkeypatch.setattr(api, "_NO_THINKING_CONFIG", set())
+    cfg = api._gen_config(500, "m")
+    assert cfg.max_output_tokens == 500
+    assert cfg.thinking_config.thinking_level == api.genai_types.ThinkingLevel.MINIMAL
+
+
+def test_stream_retries_without_thinking_when_model_rejects_it(monkeypatch):
+    monkeypatch.setattr(api, "_NO_THINKING_CONFIG", set())
+    monkeypatch.setattr(api, "LLM_MODELS", ["a", "b"])
+    configs = []
+
+    class Models:
+        def generate_content_stream(self, model, contents, config):
+            configs.append((model, config.thinking_config))
+            if config.thinking_config is not None:
+                raise ClientError("400 INVALID_ARGUMENT: thinking_level is not supported for this model")
+            return iter([SimpleNamespace(text="జవాబు", candidates=[])])
+
+    monkeypatch.setattr(api, "gemini_client", SimpleNamespace(models=Models()))
+    assert list(api.telugu_llm_stream(MSGS)) == ["జవాబు"]
+    assert [m for m, _ in configs] == ["a", "a"] and configs[1][1] is None   # same model, no thinking setting
+
+
+def test_call_retries_without_thinking_when_model_rejects_it(monkeypatch):
+    monkeypatch.setattr(api, "_NO_THINKING_CONFIG", set())
+    calls = []
+
+    class Models:
+        def generate_content(self, model, contents, config):
+            calls.append(config.thinking_config)
+            if config.thinking_config is not None:
+                raise ClientError("thinking_config is not supported")
+            return SimpleNamespace(text="సరే", candidates=[])
+
+    monkeypatch.setattr(api, "gemini_client", SimpleNamespace(models=Models()))
+    assert api._llm_call_with_fallback("q", 50, models=["a"]) == ("సరే", "a")
+    assert calls[0] is not None and calls[1] is None
+
+
+def test_first_spoken_piece_can_end_at_a_comma():
+    pieces = ["సరే మిత్రమా, ఇంజిన్ ఆయిల్ ప్రతి పది వేల కిలోమీటర్లకు మార్చాలి. ", "తర్వాత వాక్యం, ఇది కామా తర్వాత విడిపోదు అని చూపిస్తుంది. "]
+    segs = list(api.split_sentences(pieces))
+    assert segs[0] == "సరే మిత్రమా, "                       # spoken while the rest is still coming
+    assert segs[1].endswith("మార్చాలి. ") and "," not in segs[1]
+    assert segs[2].startswith("తర్వాత వాక్యం, ఇది")         # later pieces stay whole sentences
+    assert "".join(segs) == "".join(pieces)
+
+
 # ── Manual search fast path ──────────────────────────────────────────────────
 class FakeCollection:
     def __init__(self, dist_by_query):

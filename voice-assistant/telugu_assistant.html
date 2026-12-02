@@ -696,6 +696,8 @@ async function startListening() {
 }
 
 // ── Web Speech API STT (primary path) ──
+const SPEECH_END_MS = 800;   // silence after the last recognised word that ends the question
+
 function startSTT() {
   if (userStopped) return;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -706,7 +708,9 @@ function startSTT() {
   recognition.maxAlternatives = 1;
 
   let finalText = '';
+  let lastHeard = '';
   let sttError = null;
+  let endTimer = null;
 
   recognition.onresult = (event) => {
     finalText = '';
@@ -718,14 +722,20 @@ function startSTT() {
     // Show live interim text in the status label
     const display = finalText || interim;
     if (display) {
+      lastHeard = (finalText + ' ' + interim).trim();
       const lbl = document.getElementById('stateLabel');
       lbl.textContent = display.length > 55 ? '…' + display.slice(-54) : display;
+      // The browser's own end-of-speech wait is often 1–2 s for Telugu. Stop as soon as the
+      // words have not changed for SPEECH_END_MS, so the question is sent that much sooner.
+      clearTimeout(endTimer);
+      endTimer = setTimeout(() => { try { recognition && recognition.stop(); } catch(e) {} }, SPEECH_END_MS);
     }
   };
 
   recognition.onerror = (e) => { sttError = e.error; };
 
   recognition.onend = () => {
+    clearTimeout(endTimer);
     recognition = null;
     if (userStopped) return;
     if (sttError === 'not-allowed') {
@@ -733,8 +743,10 @@ function startSTT() {
       addMessage('ai', 'Microphone access required. Please allow mic and refresh.');
       return;
     }
-    if (finalText.trim()) {
-      processText(finalText.trim());
+    // Stopping early can end before the browser marks the last words final: use what was heard.
+    const heard = finalText.trim() || lastHeard;
+    if (heard) {
+      processText(heard);
     } else {
       // no-speech or empty — restart
       setState('listening');
