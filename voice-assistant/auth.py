@@ -3,7 +3,8 @@
 Standard library only (no new dependencies):
   - Passwords: PBKDF2-SHA256, stored as  pbkdf2_sha256$<iterations>$<salt>$<hash>
   - Tokens:    HMAC-SHA256-signed  <payload>.<signature>  with an expiry (stateless)
-  - Limits:    in-memory sliding-window rate limiter, per process
+  - Limits:    in-memory sliding-window rate limiter, per process. The deploy pins the app
+               to one replica (--max-replicas 1), so the limits hold exactly.
 
 Configuration (environment variables, set as Container Apps secrets):
   YODHA_USERS        comma-separated  email:hash  pairs
@@ -156,13 +157,14 @@ class BodySizeLimitMiddleware:
         await self.app(scope, limited_receive, send)
 
 
-# The page is one self-contained file (inline script, styles and handlers), so the policy has
-# to allow inline code. It still stops the page from loading scripts from, sending data to,
-# or being framed by any other site.
+# No inline code is allowed: the page's script and styles are files under /static, and its
+# buttons are wired up by the script (data-action), not by inline handlers. So injected markup
+# cannot run script. The policy also stops the page from loading scripts from, sending data
+# to, or being framed by any other site.
 CONTENT_SECURITY_POLICY = "; ".join([
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "script-src 'self'",
+    "style-src 'self' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com",
     "img-src 'self' data:",
     "media-src 'self' blob: data:",

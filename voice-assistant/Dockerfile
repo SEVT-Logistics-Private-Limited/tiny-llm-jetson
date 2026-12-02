@@ -28,6 +28,8 @@ COPY voice-assistant/api.py voice-assistant/auth.py ./
 
 # HTML served at /assistant — path hardcoded in api.py
 COPY voice-assistant/telugu_assistant.html /home/azureuser/telugu_assistant.html
+# Its script and styles, served at /static (STATIC_DIR defaults to the folder next to api.py)
+COPY voice-assistant/static ./static
 
 # Runs as root for now: after the switch to the unprivileged user (uid 10001) the knowledge
 # base stopped loading from the /mnt/vehicledata share in production. Restore "USER yodha"
