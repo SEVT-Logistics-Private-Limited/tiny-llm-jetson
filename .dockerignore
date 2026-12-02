@@ -4,3 +4,5 @@
 !voice-assistant/api.py
 !voice-assistant/auth.py
 !voice-assistant/telugu_assistant.html
+!voice-assistant/start.py
+!voice-assistant/static
