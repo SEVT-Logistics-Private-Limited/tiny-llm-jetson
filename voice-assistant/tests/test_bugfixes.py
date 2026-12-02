@@ -103,7 +103,7 @@ def test_audio_mime_rejects_unknown():
 
 def test_stt_receives_recording_mime(monkeypatch):
     seen = {}
-    def fake_call(contents, config, context_label):
+    def fake_call(contents, max_output_tokens, context_label):
         seen["mime"] = contents[0].parts[0].inline_data.mime_type
         return "హలో", "m"
     monkeypatch.setattr(api, "_llm_call_with_fallback", fake_call)
