@@ -118,10 +118,12 @@ jobs:
           fi
           curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors --max-time 10 "https://$fqdn/healthz"
           echo
-          # The knowledge base loads in the background; without it answers lose the manuals.
-          for i in $(seq 1 12); do
+          # The knowledge base is copied from the share and loaded in the background; without it
+          # answers lose the manuals, so a release that cannot load it fails here, visibly.
+          for i in $(seq 1 60); do
             status="$(curl --silent --max-time 10 "https://$fqdn/" || true)"
             case "$status" in *'"kb":"loaded"'*) echo "Knowledge base loaded."; exit 0;; esac
             sleep 10
           done
-          echo "::warning::The app is live but the vehicle-manual knowledge base did not load: $status"
+          echo "::error::The app is live but the vehicle-manual knowledge base did not load within 10 minutes: $status. See the kb: and 'vehicle manuals DB' lines in the app's logs."
+          exit 1

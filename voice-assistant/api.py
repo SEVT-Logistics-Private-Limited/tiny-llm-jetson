@@ -34,9 +34,35 @@ _embed_model = None
 _chroma_client = None
 _manuals_collection = None
 
+# Where the ChromaDB knowledge base is read from. In the container, start.py copies the Azure
+# Files share to local disk and writes KB_READY_FILE (or KB_FAILED_FILE) when done; without
+# KB_READY_FILE the path is opened directly (a laptop, tests).
+KB_PATH = os.environ.get("KB_PATH", "/mnt/vehicledata")
+KB_READY_FILE = os.environ.get("KB_READY_FILE", "")
+KB_FAILED_FILE = os.environ.get("KB_FAILED_FILE", "")
+KB_WAIT_S = float(os.environ.get("KB_WAIT_S", "900"))
+
+def _wait_for_kb_copy():
+    """True once start.py's copy is ready; False if it failed or never finished."""
+    if not KB_READY_FILE:
+        return True
+    deadline = time.monotonic() + KB_WAIT_S
+    while time.monotonic() < deadline:
+        if os.path.exists(KB_READY_FILE):
+            return True
+        if KB_FAILED_FILE and os.path.exists(KB_FAILED_FILE):
+            with open(KB_FAILED_FILE) as f:
+                print(f"Warning: knowledge base copy failed: {f.read().strip()}. RAG disabled.")
+            return False
+        time.sleep(1)
+    print(f"Warning: knowledge base copy not ready after {KB_WAIT_S:.0f} s. RAG disabled.")
+    return False
+
 def _load_kb():
     global _embed_model, _chroma_client, _manuals_collection
     print("Loading manual knowledge base in background...")
+    if not _wait_for_kb_copy():
+        return
     try:
         import os as _os
         # Use cached model only — never download from HuggingFace at runtime
@@ -45,14 +71,14 @@ def _load_kb():
         from sentence_transformers import SentenceTransformer
         import chromadb
         em = SentenceTransformer("intfloat/multilingual-e5-small")
-        cc = chromadb.PersistentClient(path="/mnt/vehicledata")
+        cc = chromadb.PersistentClient(path=KB_PATH)
         mc = cc.get_collection("vehicle_manuals")
         _embed_model = em
         _chroma_client = cc
         _manuals_collection = mc
-        print("Vehicle manuals DB loaded successfully.")
+        print(f"Vehicle manuals DB loaded successfully from {KB_PATH} ({mc.count()} sections).")
     except Exception as e:
-        print(f"Warning: Could not load vehicle manuals DB: {e}. RAG disabled.")
+        print(f"Warning: Could not load vehicle manuals DB from {KB_PATH} ({type(e).__name__}): {e}. RAG disabled.")
 
 threading.Thread(target=_load_kb, daemon=True).start()
 
@@ -130,14 +156,31 @@ RAG_DISTANCE_THRESHOLD = float(os.environ.get("RAG_DISTANCE_THRESHOLD", "0.35"))
 _skip = os.environ.get("RAG_SKIP_TRANSLATE_ABOVE", "").strip()
 RAG_SKIP_TRANSLATE_ABOVE = float(_skip) if _skip else None
 
+# Up to RAG_TOP_K sections within the distance threshold go to the model (best first), so an
+# answer that spans two parts of a manual (e.g. capacity and change interval) can use both.
+RAG_TOP_K = int(os.environ.get("RAG_TOP_K", "3"))
+RAG_SECTION_CHARS = 1200
+RAG_CONTEXT_CHARS = int(os.environ.get("RAG_CONTEXT_CHARS", "2400"))
+
 def _search_manuals(query_text):
-    """Best match as (distance, passage, source), or None when the collection is empty."""
+    """Best matches as [(distance, passage, source), ...], closest first; [] when the collection is empty."""
     query_emb = _embed_model.encode(["query: " + query_text]).tolist()
-    results = _manuals_collection.query(query_embeddings=query_emb, n_results=1)
-    if not results["documents"][0]:
-        return None
-    return (results["distances"][0][0], results["documents"][0][0],
-            results["metadatas"][0][0]["source"])
+    results = _manuals_collection.query(query_embeddings=query_emb, n_results=RAG_TOP_K)
+    return [(d, doc, (meta or {}).get("source", "manual"))
+            for d, doc, meta in zip(results["distances"][0], results["documents"][0], results["metadatas"][0])]
+
+def _join_sections(hits):
+    """The matched sections as one context, within RAG_CONTEXT_CHARS, without repeats."""
+    passages, sources, used = [], [], 0
+    for _, doc, source in hits:
+        text = doc[:RAG_SECTION_CHARS]
+        if text in passages or (passages and used + len(text) > RAG_CONTEXT_CHARS):
+            continue
+        passages.append(text)
+        used += len(text)
+        if source not in sources:
+            sources.append(source)
+    return {"passage": "\n\n".join(passages), "source": ", ".join(sources), "sections": len(passages)}
 
 def retrieve_manual_context(question_te):
     """Search with the Telugu question directly (the embedding model is multilingual, ~20 ms).
@@ -146,10 +189,10 @@ def retrieve_manual_context(question_te):
         return None
     try:
         t0 = time.monotonic()
-        hit = _search_manuals(question_te)
-        if hit is None:
+        hits = _search_manuals(question_te)
+        if not hits:
             return None
-        direct_dist, path, translated_dist = hit[0], "direct", None
+        direct_dist, path, translated_dist = hits[0][0], "direct", None
         if direct_dist > RAG_DISTANCE_THRESHOLD:
             if RAG_SKIP_TRANSLATE_ABOVE is not None and direct_dist > RAG_SKIP_TRANSLATE_ABOVE:
                 path = "skipped"
@@ -157,13 +200,17 @@ def retrieve_manual_context(question_te):
                 question_en = gemini_translate(question_te, "Telugu", "English")
                 path = "translated"
                 if question_en != question_te:
-                    hit = _search_manuals(question_en) or hit
-                    translated_dist = hit[0]
-        matched = hit[0] <= RAG_DISTANCE_THRESHOLD
+                    hits = _search_manuals(question_en) or hits
+                    translated_dist = hits[0][0]
+        matched = [h for h in hits if h[0] <= RAG_DISTANCE_THRESHOLD]
         print("rag: " + json.dumps({"path": path, "direct": round(direct_dist, 3),
               "translated": None if translated_dist is None else round(translated_dist, 3),
-              "hit": matched, "ms": int((time.monotonic() - t0) * 1000)}), flush=True)
-        return {"passage": hit[1][:1200], "source": hit[2]} if matched else None
+              "hit": bool(matched), "sections": len(matched),
+              "ms": int((time.monotonic() - t0) * 1000)}), flush=True)
+        if not matched:
+            return None
+        ctx = _join_sections(matched)
+        return {"passage": ctx["passage"], "source": ctx["source"]}
     except Exception as e:
         print(f"rag: error ({type(e).__name__}): {e}")
         return None

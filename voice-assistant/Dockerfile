@@ -24,16 +24,19 @@ RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTr
  && chmod -R a+rX /opt/hf-cache
 
 # App code
-COPY voice-assistant/api.py voice-assistant/auth.py ./
+COPY voice-assistant/api.py voice-assistant/auth.py voice-assistant/start.py ./
 
 # HTML served at /assistant — path hardcoded in api.py
 COPY voice-assistant/telugu_assistant.html /home/azureuser/telugu_assistant.html
 
-# Runs as root for now: after the switch to the unprivileged user (uid 10001) the knowledge
-# base stopped loading from the /mnt/vehicledata share in production. Restore "USER yodha"
-# once the share is mounted writable for that uid.
+# start.py runs briefly as root only to copy the knowledge base from the Azure Files share
+# (KB_SOURCE) to local disk, owned by yodha; the web service itself runs as yodha (uid 10001).
+ENV KB_SOURCE=/mnt/vehicledata \
+    KB_PATH=/var/lib/yodha/kb \
+    KB_READY_FILE=/var/lib/yodha/kb.ready \
+    KB_FAILED_FILE=/var/lib/yodha/kb.failed
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
-CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "start.py"]
