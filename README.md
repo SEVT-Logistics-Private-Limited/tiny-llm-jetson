@@ -97,11 +97,11 @@ flowchart LR
 | POST | `/voice` | Single-turn audio in → audio out |
 | POST | `/feedback` | Post-call star rating, logged as a `FEEDBACK {json}` line |
 
-**Tuning the manual search.** The Telugu question is searched directly; only on a miss is it translated to English and searched again (one extra LLM call). Every search logs a `rag: {...}` line with both distances, and every turn logs a `timing: {...}` line. Settings: `RAG_DISTANCE_THRESHOLD` (default 0.35), `RAG_SKIP_TRANSLATE_ABOVE` (unset by default; set it from the logs to skip the translation for clearly unrelated questions), `TRANSLATE_MODELS`, `LLM_MODELS`.
+**Tuning the manual search.** The Telugu question is searched directly; only on a miss is it translated to English and searched again (one extra LLM call). Every search logs a `rag: {...}` line with both distances, and every turn logs a `timing: {...}` line. Settings: `RAG_DISTANCE_THRESHOLD` (default 0.35), `RAG_SKIP_TRANSLATE_ABOVE` (unset by default; set it from the logs to skip the translation for clearly unrelated questions), `TRANSLATE_MODELS`, `LLM_MODELS`, `RAG_TOP_K` (default 3: every section within the threshold, best first, up to `RAG_CONTEXT_CHARS`, default 2,400 characters).
 
 All endpoints except `/healthz`, `/`, `/assistant` and `/auth/login` require `Authorization: Bearer <token>`.
 
-> The knowledge base loads in the background from a ChromaDB volume at `/mnt/vehicledata`. If the volume is not mounted, the service keeps answering and `GET /` reports `"kb": "disabled"`. The deploy workflow checks this and raises a warning.
+> The knowledge base is a ChromaDB volume (an Azure Files share) mounted at `/mnt/vehicledata`. At start, `start.py` copies it to local disk as root, hands the copy to the service's user, and starts the web service as that unprivileged user (uid 10001); the service loads the copy in the background. If the share is missing or empty, the service keeps answering, `GET /` reports `"kb": "disabled"`, the logs say why (`kb:` lines), and the deploy workflow fails its final check.
 
 </details>
 
