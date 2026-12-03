@@ -80,7 +80,7 @@ class MultiCollection:
     def __init__(self, hits):
         self.hits, self.n = hits, None
 
-    def query(self, query_embeddings, n_results):
+    def query(self, query_embeddings, n_results, where=None):
         self.n = n_results
         hits = self.hits[:n_results]
         return {"documents": [[h[1] for h in hits]], "distances": [[h[0] for h in hits]],

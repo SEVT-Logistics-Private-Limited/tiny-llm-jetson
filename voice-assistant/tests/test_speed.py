@@ -161,7 +161,7 @@ class FakeCollection:
     def __init__(self, dist_by_query):
         self.dist_by_query, self.queries = dist_by_query, []
 
-    def query(self, query_embeddings, n_results):
+    def query(self, query_embeddings, n_results, where=None):
         q = query_embeddings[0][0]
         self.queries.append(q)
         return {"documents": [["Oil capacity 3.5 L"]], "distances": [[self.dist_by_query[q]]],
