@@ -33,7 +33,7 @@ COPY voice-assistant/static ./static
 
 # start.py runs briefly as root only to copy the knowledge base from the Azure Files share
 # (KB_SOURCE) to local disk, owned by yodha; the web service itself runs as yodha (uid 10001).
-ENV KB_SOURCE=/mnt/vehicledata \
+ENV KB_SOURCE=/mnt/vehicledata/vehicle_manuals_db \
     KB_PATH=/var/lib/yodha/kb \
     KB_READY_FILE=/var/lib/yodha/kb.ready \
     KB_FAILED_FILE=/var/lib/yodha/kb.failed

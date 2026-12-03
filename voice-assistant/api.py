@@ -100,7 +100,13 @@ def _load_kb():
         _manuals_collection = mc
         print(f"Vehicle manuals DB loaded successfully from {KB_PATH} ({mc.count()} sections).")
     except Exception as e:
-        print(f"Warning: Could not load vehicle manuals DB from {KB_PATH} ({type(e).__name__}): {e}. RAG disabled.")
+        try:   # say what IS there: a wrong folder or collection name shows up at once in the logs
+            import chromadb
+            found = [c if isinstance(c, str) else c.name for c in chromadb.PersistentClient(path=KB_PATH).list_collections()]
+        except Exception:
+            found = "unreadable"
+        print(f"Warning: Could not load vehicle manuals DB from {KB_PATH} ({type(e).__name__}): {e}. "
+              f"Collections found: {found}. RAG disabled.")
 
 threading.Thread(target=_load_kb, daemon=True).start()
 
