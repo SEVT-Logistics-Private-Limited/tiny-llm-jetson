@@ -208,3 +208,24 @@ def test_clearly_unrelated_question_skips_translation_when_configured(kb):
     col, calls = kb({"క్రికెట్ స్కోర్?": 0.70}, skip_above=0.55)
     assert api.retrieve_manual_context("క్రికెట్ స్కోర్?") is None
     assert calls == [] and len(col.queries) == 1
+
+
+# ── A model that hangs is skipped quickly ────────────────────────────────────
+def test_hung_model_is_skipped_after_the_first_token_timeout(monkeypatch):
+    import time
+    monkeypatch.setattr(api, "LLM_FIRST_TOKEN_TIMEOUT_S", 0.3)
+
+    def hang():
+        time.sleep(5)
+        yield SimpleNamespace(text="too late", candidates=[])
+
+    fake = FakeModels({"slow": hang, "fast": _chunks("వెంటనే ", "జవాబు")})
+    monkeypatch.setattr(api, "LLM_MODELS", ["slow", "fast"])
+    monkeypatch.setattr(api, "gemini_client", SimpleNamespace(models=fake))
+    t0 = time.monotonic()
+    assert list(api.telugu_llm_stream(MSGS)) == ["వెంటనే ", "జవాబు"]
+    assert time.monotonic() - t0 < 2 and fake.called == ["slow", "fast"]
+
+
+def test_fastest_model_is_tried_first():
+    assert api.LLM_MODELS[0].endswith("flash-lite")

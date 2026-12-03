@@ -27,7 +27,13 @@ gemini_client = google_genai.Client(
 # gemini-2.0-flash and gemini-1.5-flash have been shut down by Google, so they are not used.
 # Override without a code change: LLM_MODELS="model-a,model-b"
 LLM_MODELS = [m.strip() for m in os.environ.get(
-    "LLM_MODELS", "gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite").split(",") if m.strip()]
+    "LLM_MODELS", "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash").split(",") if m.strip()]
+# flash-lite first: in production the larger Flash models often hung (no reply for 30 s) or
+# returned 503 "high demand", while flash-lite answered in about a second.
+
+# A model that has not started answering within this many seconds is skipped for the next
+# one (it may be overloaded); the wait between later pieces stays LLM_TIMEOUT_S.
+LLM_FIRST_TOKEN_TIMEOUT_S = float(os.environ.get("LLM_FIRST_TOKEN_TIMEOUT_S", "5"))
 
 # Gemini 3 Flash models think before answering unless told not to, which delayed the first
 # word by several seconds. A voice assistant needs the first word fast, so thinking is kept to
@@ -385,6 +391,48 @@ def telugu_llm(messages):
     print("telugu_llm: all models returned None — returning fallback")
     return LLM_FALLBACK_TEXT
 
+class FirstTokenTimeout(Exception):
+    """The model sent nothing within LLM_FIRST_TOKEN_TIMEOUT_S."""
+
+
+def _stream_pieces(model, contents):
+    """Stream one model's answer from a worker thread, so a model that hangs before its first
+    piece can be abandoned after LLM_FIRST_TOKEN_TIMEOUT_S instead of the full read timeout.
+    Errors from the model (ClientError, ServerError, ...) are re-raised here unchanged."""
+    import queue
+    q, stop = queue.Queue(), threading.Event()
+
+    def run():
+        try:
+            for chunk in gemini_client.models.generate_content_stream(
+                    model=model, contents=contents, config=_gen_config(500, model)):
+                if stop.is_set():
+                    return
+                q.put(("chunk", chunk))
+            q.put(("end", None))
+        except Exception as e:   # handed to the caller
+            q.put(("error", e))
+
+    threading.Thread(target=run, daemon=True).start()
+    first = True
+    while True:
+        try:
+            kind, value = q.get(timeout=LLM_FIRST_TOKEN_TIMEOUT_S if first else LLM_TIMEOUT_S)
+        except queue.Empty:
+            stop.set()
+            if first:
+                raise FirstTokenTimeout(f"no answer within {LLM_FIRST_TOKEN_TIMEOUT_S:g} s")
+            raise TimeoutError(f"no further answer within {LLM_TIMEOUT_S:g} s")
+        if kind == "end":
+            return
+        if kind == "error":
+            raise value
+        piece = _extract_text_from_response(value)
+        if piece:
+            first = False
+            yield piece
+
+
 def telugu_llm_stream(messages):
     """Yield raw text pieces as the model produces them. Falls back to the next model only
     while nothing has been sent yet; a failure mid-answer keeps what was already produced.
@@ -394,12 +442,9 @@ def telugu_llm_stream(messages):
         produced = False
         for _ in range(2):   # the second pass only runs if the model rejected the thinking setting
             try:
-                for chunk in gemini_client.models.generate_content_stream(
-                        model=model, contents=contents, config=_gen_config(500, model)):
-                    piece = _extract_text_from_response(chunk)
-                    if piece:
-                        produced = True
-                        yield piece
+                for piece in _stream_pieces(model, contents):
+                    produced = True
+                    yield piece
             except Exception as e:
                 if not produced and "ClientError" in type(e).__name__ and _rejects_thinking(model, e):
                     continue
