@@ -58,7 +58,10 @@ def _rejects_thinking(model, exc):
 
 import threading
 
+import vehicles
+
 _embed_model = None
+_vehicle_index = None   # which manuals a question names (vehicles.VehicleIndex), built at load
 _chroma_client = None
 _manuals_collection = None
 
@@ -105,6 +108,13 @@ def _load_kb():
         _chroma_client = cc
         _manuals_collection = mc
         print(f"Vehicle manuals DB loaded successfully from {KB_PATH} ({mc.count()} sections).")
+        try:
+            global _vehicle_index
+            metas = mc.get(include=["metadatas"])["metadatas"]
+            _vehicle_index = vehicles.VehicleIndex((m or {}).get("source", "") for m in metas if (m or {}).get("source"))
+            print(f"Vehicle index: {len(_vehicle_index.models)} model names, {len(_vehicle_index.brands)} brands.")
+        except Exception as e:   # the search still works, just without the vehicle filter
+            print(f"Warning: vehicle index not built ({type(e).__name__}): {e}")
     except Exception as e:
         try:   # say what IS there: a wrong folder or collection name shows up at once in the logs
             import chromadb
@@ -195,13 +205,18 @@ RAG_SKIP_TRANSLATE_ABOVE = float(_skip) if _skip else None
 # Up to RAG_TOP_K sections within the distance threshold go to the model (best first), so an
 # answer that spans two parts of a manual (e.g. capacity and change interval) can use both.
 RAG_TOP_K = int(os.environ.get("RAG_TOP_K", "3"))
+# When the question names a vehicle, its own manual is the right place even for a slightly
+# weaker match than RAG_DISTANCE_THRESHOLD; another vehicle's closer section is not.
+RAG_VEHICLE_DISTANCE_THRESHOLD = float(os.environ.get("RAG_VEHICLE_DISTANCE_THRESHOLD", "0.45"))
 RAG_SECTION_CHARS = 1200
 RAG_CONTEXT_CHARS = int(os.environ.get("RAG_CONTEXT_CHARS", "2400"))
 
-def _search_manuals(query_text):
-    """Best matches as [(distance, passage, source), ...], closest first; [] when the collection is empty."""
+def _search_manuals(query_text, sources=None):
+    """Best matches as [(distance, passage, source), ...], closest first; [] when nothing is found.
+    With `sources`, only those manuals are searched."""
     query_emb = _embed_model.encode(["query: " + query_text]).tolist()
-    results = _manuals_collection.query(query_embeddings=query_emb, n_results=RAG_TOP_K)
+    where = {"source": {"$in": list(sources)}} if sources else None
+    results = _manuals_collection.query(query_embeddings=query_emb, n_results=RAG_TOP_K, where=where)
     return [(d, doc, (meta or {}).get("source", "manual"))
             for d, doc, meta in zip(results["distances"][0], results["documents"][0], results["metadatas"][0])]
 
@@ -220,26 +235,35 @@ def _join_sections(hits):
 
 def retrieve_manual_context(question_te):
     """Search with the Telugu question directly (the embedding model is multilingual, ~20 ms).
-    Only when that misses, translate to English and retry (an extra LLM call, ~1 s)."""
+    Only when that misses, translate to English and retry (an extra LLM call, ~1 s).
+    When the question names a vehicle ("Dominar", "నెక్సన్"), only that vehicle's manuals are
+    searched (with RAG_VEHICLE_DISTANCE_THRESHOLD), so an answer never comes from another
+    vehicle's manual. Otherwise every manual is searched with RAG_DISTANCE_THRESHOLD."""
     if _manuals_collection is None:
         return None
+    sources = _vehicle_index.sources_for(question_te) if _vehicle_index else []
+    if sources:
+        return _retrieve(question_te, sources, RAG_VEHICLE_DISTANCE_THRESHOLD)
+    return _retrieve(question_te, None, RAG_DISTANCE_THRESHOLD)
+
+def _retrieve(question_te, sources, threshold):
     try:
         t0 = time.monotonic()
-        hits = _search_manuals(question_te)
+        hits = _search_manuals(question_te, sources)
         if not hits:
             return None
         direct_dist, path, translated_dist = hits[0][0], "direct", None
-        if direct_dist > RAG_DISTANCE_THRESHOLD:
+        if direct_dist > threshold:
             if RAG_SKIP_TRANSLATE_ABOVE is not None and direct_dist > RAG_SKIP_TRANSLATE_ABOVE:
                 path = "skipped"
             else:
                 question_en = gemini_translate(question_te, "Telugu", "English")
                 path = "translated"
                 if question_en != question_te:
-                    hits = _search_manuals(question_en) or hits
+                    hits = _search_manuals(question_en, sources) or hits
                     translated_dist = hits[0][0]
-        matched = [h for h in hits if h[0] <= RAG_DISTANCE_THRESHOLD]
-        print("rag: " + json.dumps({"path": path, "direct": round(direct_dist, 3),
+        matched = [h for h in hits if h[0] <= threshold]
+        print("rag: " + json.dumps({"path": path, "vehicle_manuals": len(sources or []), "direct": round(direct_dist, 3),
               "translated": None if translated_dist is None else round(translated_dist, 3),
               "hit": bool(matched), "sections": len(matched),
               "ms": int((time.monotonic() - t0) * 1000)}), flush=True)
