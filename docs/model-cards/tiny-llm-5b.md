@@ -1,5 +1,7 @@
 # Model Card: tiny-llm-5b (Rung 8 MAX — Colab Pro A100-80GB)
 
+> **Name note:** "5b" in the file, card and Hugging Face names is historical. This model has **3.07B** parameters.
+
 ## Architecture
 - Parameters: 3,072,828,000
 - n_embd: 4000 | n_layer: 16 | n_head: 32

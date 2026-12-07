@@ -1,4 +1,4 @@
-# tiny_llm.py — a ~1,000-parameter GPT, trained from scratch, on the Orin GPU.
+# tiny_llm.py — 984-param GPT, trained from scratch on the Jetson Orin Nano Super GPU | Rung 1
 import torch, torch.nn as nn
 from torch.nn import functional as F
 
