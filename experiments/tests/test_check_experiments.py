@@ -72,17 +72,17 @@ def test_large_notebook(tmp_path, monkeypatch):
     assert any("over" in p and "MB" in p for p in ce.check(tmp_path))
 
 
-@pytest.mark.parametrize("secret", [
+@pytest.mark.parametrize("leaked", [
     "hf_" + "a1B2" * 9,
     "ghp_" + "x" * 36,
     "AIza" + "B" * 35,
     "sk-ant-" + "k" * 30,
     "-----BEGIN RSA PRIVATE KEY-----",
 ])
-def test_secret_in_notebook_output(tmp_path, secret):
-    nb = {"cells": [{"cell_type": "code", "source": [], "outputs": [{"text": [f"token={secret}"]}]}]}
+def test_leaked_key_in_notebook_output(tmp_path, leaked):
+    nb = {"cells": [{"cell_type": "code", "source": [], "outputs": [{"text": [f"value={leaked}"]}]}]}
     make(tmp_path, files={"notebook.ipynb": json.dumps(nb)})
-    assert any("revoke" in p for p in ce.check(tmp_path))
+    assert any("Revoke" in p for p in ce.check(tmp_path))
 
 
 def test_colab_secrets_usage_is_fine(tmp_path):

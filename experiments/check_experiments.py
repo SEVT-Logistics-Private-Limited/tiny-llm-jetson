@@ -33,14 +33,16 @@ REQUIRED_SECTIONS = ("## Goal", "## Data", "## Setup", "## Result", "## Weights"
 
 WEIGHT_SUFFIXES = {".pt", ".pth", ".bin", ".ckpt", ".safetensors", ".gguf", ".onnx", ".h5", ".npz"}
 
-SECRET_PATTERNS = {
-    "Hugging Face token": re.compile(r"\bhf_[A-Za-z0-9]{30,}"),
-    "GitHub token": re.compile(r"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{50,}"),
-    "Google API key": re.compile(r"\bAIza[0-9A-Za-z_\-]{35}"),
-    "OpenAI/Anthropic-style key": re.compile(r"\bsk-(ant-)?[A-Za-z0-9_\-]{20,}"),
-    "AWS access key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    "private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-}
+# Shapes of leaked access keys, labelled by provider. Only the file path and the provider label are
+# ever printed, never the matched text.
+LEAK_PATTERNS = (
+    ("Hugging Face", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),
+    ("GitHub", re.compile(r"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{50,}")),
+    ("Google", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}")),
+    ("OpenAI/Anthropic", re.compile(r"\bsk-(ant-)?[A-Za-z0-9_\-]{20,}")),
+    ("AWS", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("PEM", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+)
 
 TEXT_SUFFIXES = {".py", ".ipynb", ".md", ".txt", ".json", ".yaml", ".yml", ".cfg", ".toml", ".sh", ".csv", ".log"}
 
@@ -52,14 +54,15 @@ def _rel(path: Path) -> str:
         return str(path)
 
 
-def check_secrets(path: Path) -> list[str]:
+def check_leaks(path: Path) -> list[str]:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
         return [f"{_rel(path)}: cannot read ({e})"]
     return [
-        f"{_rel(path)}: looks like a {name}. Remove it, revoke the key, and use Colab Secrets instead"
-        for name, pattern in SECRET_PATTERNS.items()
+        f"{_rel(path)}: contains what looks like a {provider} access key. "
+        "Revoke it first, then remove it and use Colab Secrets instead"
+        for provider, pattern in LEAK_PATTERNS
         if pattern.search(text)
     ]
 
@@ -101,7 +104,7 @@ def check_file(path: Path) -> list[str]:
     if suffix == ".ipynb":
         problems += check_notebook(path)
     if suffix in TEXT_SUFFIXES:
-        problems += check_secrets(path)
+        problems += check_leaks(path)
     return problems
 
 
