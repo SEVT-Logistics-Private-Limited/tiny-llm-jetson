@@ -78,6 +78,6 @@ Newest first. Status: ✅ complete in repo · ⚠️ code in repo, notebook/logs
 | — | 3B ternary compression (6.4 GB → ~1.1 GB) | ⚠️ | [`compression/ternary_qat_3b.py`](../compression/ternary_qat_3b.py), [guide](../compression/README.md) | — |
 | — | 3B Telugu LoRA fine-tune | ⚠️ | [`compression/finetune_telugu_3b.py`](../compression/finetune_telugu_3b.py) | — |
 | — | Rung 9: Telugu GPT from scratch, 25M (ai4bharat/samanantar) | ⚠️ | [`research/telugu/`](../research/telugu/), [card](../docs/model-cards/tiny-llm-telugu.md) | [tiny-llm-telugu](https://huggingface.co/RishikUttejSasanala/tiny-llm-telugu) |
-| — | Rungs 1–8: scaling ladder, 984 → 3.07B (one repeated sentence) | ⚠️ | [`research/scaling/`](../research/scaling/), [cards](../docs/model-cards/) | Rungs 1–6 in repo (Git LFS); [3B](https://huggingface.co/RishikUttejSasanala/tiny-llm-3b), [3.07B](https://huggingface.co/RishikUttejSasanala/tiny-llm-5b) |
+| — | Rungs 1–8: scaling ladder, 984 → 3.07B (one repeated sentence) | ⚠️ | [`research/scaling/`](../research/scaling/), [cards](../docs/model-cards/); check rungs 5–8 with `test_tiny_llm_big.py` | Rungs 1–6 in repo (Git LFS); [3B](https://huggingface.co/RishikUttejSasanala/tiny-llm-3b), [3.07B](https://huggingface.co/RishikUttejSasanala/tiny-llm-5b) |
 
 **Recovering old work:** if you still have one of these notebooks in Colab / Google Drive, push it as a new experiment folder (dated when the run happened), link it from the row above, and update the status.
