@@ -186,6 +186,7 @@ This is the path to replacing the hosted LLM with our own model running offline 
 │   ├── scaling/             Scaling ladder: training scripts, checkpoints, verification tests
 │   └── telugu/              From-scratch Telugu GPT
 ├── docs/model-cards/        One model card per rung
+├── experiments/             Colab notebooks + write-up per training run (how to add one: experiments/README.md)
 └── .github/workflows/       CI/CD to Azure Container Apps
 ```
 

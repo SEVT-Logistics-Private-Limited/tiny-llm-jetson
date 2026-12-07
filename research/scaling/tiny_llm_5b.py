@@ -1,4 +1,5 @@
-# tiny_llm_5b.py — ~5.12B param GPT | Colab Pro A100-80GB | Rung 8 (MAX)
+# tiny_llm_5b.py — ~3.07B param GPT (3,072,828,000) | Colab Pro A100-80GB | Rung 8 (MAX)
+# The "5b" in the file and Hugging Face names is historical: this config is 3.07B parameters.
 import torch, torch.nn as nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint

@@ -1,4 +1,4 @@
-# tiny_llm_400m.py — ~399M param GPT | Colab Pro T4
+# tiny_llm_400m.py — ~399M param GPT | Colab Pro A100 (High RAM) | Rung 4
 # Techniques: bf16 AMP + gradient checkpointing + grad clipping
 
 import torch, torch.nn as nn

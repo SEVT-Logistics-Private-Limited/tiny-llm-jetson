@@ -1,0 +1,39 @@
+name: Experiments
+
+# Checks experiments/ (folder names, README sections, notebook size, no weights, no keys).
+# Separate from ci.yml so it never blocks a voice-assistant deploy.
+on:
+  pull_request:
+    paths:
+      - "experiments/**"
+      - ".github/workflows/experiments.yml"
+  push:
+    branches: [main]
+    paths:
+      - "experiments/**"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check experiments
+        run: python experiments/check_experiments.py
+
+      - name: Test the checker
+        run: |
+          pip install pytest
+          pytest experiments/tests -q

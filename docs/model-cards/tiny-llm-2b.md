@@ -12,8 +12,14 @@
 - Corpus: "to be or not to be that is the question " x200
 
 ## Results
-- Fill after training: initial loss / final loss / sample output
+- Not recorded at training time (Colab output lost). Run the Verify step below for the current loss and samples.
 
 ## Notes
 - lr reduced to 1e-4 vs 1B (2e-4) for stability at 2B scale
 - batch=4 to fit VRAM with 3232-dim embeddings
+
+## Verify
+```bash
+cd research/scaling && python test_tiny_llm_big.py 2b
+```
+Rebuilds the model from the checkpoint config, checks the parameter count, loads every weight, prints the loss on the training sentence and four sample generations. Checkpoint: Git LFS: `git lfs pull --include='research/scaling/tiny_llm_2b.pt'`. Needs ~4 GB of GPU memory in bf16 (CPU works, slowly).
