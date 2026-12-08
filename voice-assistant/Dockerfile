@@ -1,4 +1,6 @@
-FROM python:3.11-slim
+# Pinned by digest: the tag alone can be re-pointed to a different image. Dependabot (docker
+# ecosystem) proposes digest updates, which also bring Debian security patches.
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 
 # Unprivileged account the service runs as, and the path api.py expects for the HTML file.
 RUN useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin yodha \
@@ -12,10 +14,11 @@ ENV HF_HOME=/opt/hf-cache \
     PYTHONDONTWRITEBYTECODE=1
 
 COPY voice-assistant/requirements.txt .
-# CPU-only PyTorch first: the default wheel pulls ~2 GB of CUDA libraries this service never
-# uses (no GPU on Container Apps). Smaller image = faster builds, pulls and cold starts.
-RUN pip install --no-cache-dir torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu \
- && pip install --no-cache-dir -r requirements.txt
+# requirements.txt is a hash-locked set (generated from requirements.in): every package,
+# transitive ones included, must match a pinned sha256 or the build fails. It installs the
+# CPU-only PyTorch build (the default wheel pulls ~2 GB of CUDA libraries this service never
+# uses); the PyTorch index URL comes from the file itself.
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
 
 # Pre-download the embedding model so it's baked into the image.
 # TRANSFORMERS_OFFLINE=1 is set at runtime — without this the model
