@@ -25,23 +25,46 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write   # OIDC: lets azure/login exchange a short-lived GitHub token for an Azure one
+    env:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - name: Azure Login
-        uses: azure/login@v2
+      # Preferred: OIDC federated credentials. No long-lived Azure secret is stored in GitHub;
+      # each run gets a token that expires within the hour and is only valid for this repo's
+      # main branch (the federated credential's subject). Set up once, see SECURITY.md.
+      - name: Azure Login (OIDC)
+        if: env.AZURE_CLIENT_ID != ''
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Fallback until the OIDC secrets above exist, so deploys keep working during the
+      # migration. Delete this step and the AZURE_CREDENTIALS secret once OIDC is live.
+      - name: Azure Login (legacy service-principal secret)
+        if: env.AZURE_CLIENT_ID == ''
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
-      # Build image directly on ACR (no Docker daemon needed locally)
+      - name: Warn about legacy Azure credentials
+        if: env.AZURE_CLIENT_ID == ''
+        run: echo "::warning::Deployed with the long-lived AZURE_CREDENTIALS secret. Switch to OIDC (SECURITY.md) and delete it."
+
+      # Build image directly on ACR (no Docker daemon needed locally). Only the immutable
+      # commit tag is pushed: a mutable :latest tag can be overwritten and nothing deploys it.
       - name: Build & push image via ACR
         run: |
           az acr build \
             --registry ${{ secrets.ACR_NAME }} \
             --image telugu-voice-ai:${{ github.sha }} \
-            --image telugu-voice-ai:latest \
             --file voice-assistant/Dockerfile \
             .
 
