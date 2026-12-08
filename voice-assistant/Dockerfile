@@ -2,6 +2,13 @@
 # ecosystem) proposes digest updates, which also bring Debian security patches.
 FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 
+# Debian security updates published since the base image was built (official images are
+# rebuilt only periodically; e.g. openssl and zstd fixes). The digest pins what we start
+# from; this layer keeps OS packages patched, and image-scan.yml fails on anything fixable.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
+
 # Unprivileged account the service runs as, and the path api.py expects for the HTML file.
 RUN useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin yodha \
  && mkdir -p /home/azureuser
