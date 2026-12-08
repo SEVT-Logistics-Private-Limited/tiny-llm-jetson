@@ -22,7 +22,8 @@ KB_SOURCE = os.environ.get("KB_SOURCE", "/mnt/vehicledata")
 KB_PATH = os.environ.get("KB_PATH", "/var/lib/yodha/kb")
 KB_READY_FILE = os.environ.get("KB_READY_FILE", "/var/lib/yodha/kb.ready")
 KB_FAILED_FILE = os.environ.get("KB_FAILED_FILE", "/var/lib/yodha/kb.failed")
-SERVER = ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
+# 0.0.0.0 is required inside the container: ingress reaches the app over the container network.
+SERVER = ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]  # nosec B104
 
 
 def _chown_tree(path, uid, gid):

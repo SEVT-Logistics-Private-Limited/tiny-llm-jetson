@@ -117,7 +117,9 @@ Users are invite-only: there is no sign-up. Accounts live in the `YODHA_USERS` G
 
 Remove a user by deleting their entry and redeploying; tokens they already hold stop working as soon as the new revision is live. Rotating `YODHA_AUTH_SECRET` signs everyone out. Optional settings: `YODHA_RATE_LIMIT_PER_MIN` (default 120), `YODHA_TOKEN_TTL` (seconds, default 12 h), `LLM_TIMEOUT_S` (per Gemini call, default 30), `ALLOWED_ORIGINS` (only if another site must call the API), `ENABLE_DEBUG=1`.
 
-Run the security tests: `pip install -r voice-assistant/requirements.txt pytest httpx && pytest voice-assistant/tests`
+Run the security tests (Python 3.11, the hash-locked set the image uses): `pip install --require-hashes -r voice-assistant/requirements.txt && pip install pytest httpx && pytest voice-assistant/tests`
+
+Supply-chain controls (dependency lock, CI security scans, Azure OIDC deploys, how to change a dependency) are in [SECURITY.md](SECURITY.md).
 
 **Measuring speed and retrieval** (`voice-assistant/eval/`):
 
