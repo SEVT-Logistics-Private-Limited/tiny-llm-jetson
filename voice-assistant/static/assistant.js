@@ -470,7 +470,7 @@ async function processText(text) {
       body: JSON.stringify({ text, history }),
       signal: AbortSignal.timeout(45000)
     });
-    if (!resp.ok) throw new Error(`${resp.status}`);
+    if (!resp.ok) return turnRejected(resp, myTurn);
     await readSSE(resp, true);
   } catch(e) {
     console.error('processText error:', e);
@@ -479,6 +479,24 @@ async function processText(text) {
     setState('idle');
     if (!userStopped) setTimeout(() => startListening(), 2000);
   }
+}
+
+// A conversation request the server refused before answering. The daily limit (429) stops
+// the listening loop instead of retrying every turn; "busy" (503) retries after a pause.
+async function turnRejected(resp, myTurn) {
+  let detail = '';
+  try { detail = (await resp.json()).detail; } catch(e) {}
+  if (myTurn !== turnId) return;
+  const said = typeof detail === 'string' ? detail : '';
+  setState('idle');
+  if (resp.status === 429) {
+    addMessage('ai', `⚠ ${said || 'Limit reached. Please try again later.'}`);
+    return;
+  }
+  if (resp.status === 503) addMessage('ai', `⚠ ${said || 'Yodha is busy right now.'} Trying again…`);
+  else if (resp.status === 422) addMessage('ai', '⚠ That recording could not be used. Please speak again.');
+  else addMessage('ai', '⚠ Connection error. Trying again…');
+  if (!userStopped) setTimeout(() => startListening(), resp.status === 503 ? 5000 : 2000);
 }
 
 // ── Audio fallback (browsers without Web Speech API) ──
@@ -546,7 +564,7 @@ async function processAudio() {
       body: JSON.stringify({ audio_base64: b64, mime_type: mimeType.split(';')[0], history }),
       signal: AbortSignal.timeout(45000)
     });
-    if (!resp.ok) throw new Error(`${resp.status}`);
+    if (!resp.ok) return turnRejected(resp, myTurn);
     await readSSE(resp, false);
   } catch(e) {
     console.error('processAudio error:', e);
@@ -637,7 +655,7 @@ async function handleSSE(ev, textMode, sseState) {
       if (!live) break;
       addMessage('ai', `⚠ ${ev.msg || 'Something went wrong'}`);
       setState('idle');
-      if (!userStopped) setTimeout(() => startListening(), 2000);
+      if (!userStopped) setTimeout(() => startListening(), ev.code === 'busy' ? 5000 : 2000);
       break;
   }
 }
