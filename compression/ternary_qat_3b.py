@@ -77,7 +77,7 @@ def load_texts(args, tok):
     texts = []
     if args.dataset:
         from datasets import load_dataset
-        ds = load_dataset(args.dataset, args.dataset_config, split=args.split)
+        ds = load_dataset(args.dataset, args.dataset_config, split=args.split, revision=args.dataset_revision)
         texts += [r[args.text_field] for r in ds if r[args.text_field]]
     if args.qa_jsonl:   # lines like {"question": "...", "answer": "..."}
         for line in open(args.qa_jsonl, encoding="utf-8"):
@@ -135,7 +135,7 @@ def run_qat(teacher, student, batches, cfg, out_dir, device):
     state_path = os.path.join(out_dir, "train_state.pt")
     step = 0
     if os.path.exists(state_path):
-        st = torch.load(state_path, map_location="cpu", weights_only=False)
+        st = torch.load(state_path, map_location="cpu", weights_only=True)
         student.load_state_dict({k: v.to(torch.float32) for k, v in st["weights"].items()})
         opt.load_state_dict(st["opt"]); sched.load_state_dict(st["sched"]); step = st["step"]
         print(f"resumed from step {step}")
@@ -256,6 +256,28 @@ def answer(model, tok, question, device, max_new_tokens=120):
     return tok.decode(out[0, ids["input_ids"].shape[1]:], skip_special_tokens=True)
 
 
+# ── Hugging Face Hub pins ───────────────────────────────────────────────────────
+# Hub repos are loaded at a fixed commit: a repo can be changed under the same name, and a
+# changed model or tokenizer would run here unseen. A local folder needs no pin. Another Hub
+# repo needs its commit hash (--*-revision). Kept in this file so it still runs on its own.
+PINNED_REVISIONS = {
+    "meta-llama/Llama-3.2-3B-Instruct": "0cb88a4f764b7a12671c53f0838cd831a0843b95",
+    "ai4bharat/samanantar": "ead34c5b22a0354d350e7dfdd6aece7df5a48f37",   # dataset
+}
+
+
+def hub_revision(name, explicit=None, flag="--revision"):
+    """The commit to load `name` at: the explicit one, the pinned one, or None for a local folder."""
+    if explicit:
+        return explicit
+    if name is None or os.path.isdir(name):
+        return None
+    if name in PINNED_REVISIONS:
+        return PINNED_REVISIONS[name]
+    raise SystemExit(f"{name} is not pinned: pass its commit hash with {flag} "
+                     f"(https://huggingface.co/{name}/commits/main)")
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────────
 def main():
     ap = argparse.ArgumentParser()
@@ -263,7 +285,9 @@ def main():
     ap.add_argument("--teacher", default="meta-llama/Llama-3.2-3B-Instruct",
                     help="any HF causal LM, e.g. your own Telugu fine-tuned 3B model folder")
     ap.add_argument("--out", default="/content/drive/MyDrive/ternary-3b")
+    ap.add_argument("--teacher-revision", default=None, help="commit of --teacher on the Hub (default: the pinned one)")
     ap.add_argument("--dataset", default="ai4bharat/samanantar")
+    ap.add_argument("--dataset-revision", default=None, help="commit of --dataset on the Hub (default: the pinned one)")
     ap.add_argument("--dataset-config", default="te")
     ap.add_argument("--split", default="train[:200000]")
     ap.add_argument("--text-field", default="tgt")
@@ -286,19 +310,22 @@ def main():
         "బండి ఇంజిన్ ఆయిల్ ఎప్పుడు మార్చాలి?",
         "భారతదేశ రాజధాని ఏది?"])
     args = ap.parse_args()
+    args.teacher_revision = hub_revision(args.teacher, args.teacher_revision, "--teacher-revision")
+    if args.dataset:
+        args.dataset_revision = hub_revision(args.dataset, args.dataset_revision, "--dataset-revision")
 
     from transformers import AutoModelForCausalLM, AutoTokenizer, AutoConfig
     os.makedirs(args.out, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tok = AutoTokenizer.from_pretrained(args.teacher)
+    tok = AutoTokenizer.from_pretrained(args.teacher, revision=args.teacher_revision)
     packed_path = os.path.join(args.out, "ternary_model.pt")
 
     if args.stage == "train":
         train_data, _ = tokenize_split(load_texts(args, tok), tok)
         print(f"training tokens available: {len(train_data):,}")
-        teacher = AutoModelForCausalLM.from_pretrained(args.teacher, dtype=torch.bfloat16).to(device).eval()
+        teacher = AutoModelForCausalLM.from_pretrained(args.teacher, revision=args.teacher_revision, dtype=torch.bfloat16).to(device).eval()
         teacher.requires_grad_(False)
-        student = AutoModelForCausalLM.from_pretrained(args.teacher, dtype=torch.float32).to(device)
+        student = AutoModelForCausalLM.from_pretrained(args.teacher, revision=args.teacher_revision, dtype=torch.float32).to(device)
         student.config.use_cache = False
         student.gradient_checkpointing_enable()
         n = to_bitlinear(student)
@@ -309,9 +336,9 @@ def main():
         run_qat(teacher, student, get_batches(train_data, args.seq_len, args.batch_size), cfg, args.out, device)
 
     elif args.stage == "export":
-        student = AutoModelForCausalLM.from_pretrained(args.teacher, dtype=torch.float32)
+        student = AutoModelForCausalLM.from_pretrained(args.teacher, revision=args.teacher_revision, dtype=torch.float32)
         to_bitlinear(student)
-        st = torch.load(os.path.join(args.out, "train_state.pt"), map_location="cpu", weights_only=False)
+        st = torch.load(os.path.join(args.out, "train_state.pt"), map_location="cpu", weights_only=True)
         student.load_state_dict({k: v.float() for k, v in st["weights"].items()})
         blob, sizes = export_packed(student, args.embed_bits)
         blob["teacher"] = args.teacher
@@ -324,9 +351,9 @@ def main():
 
     else:  # eval
         _, eval_data = tokenize_split(load_texts(args, tok), tok)
-        teacher = AutoModelForCausalLM.from_pretrained(args.teacher, dtype=torch.bfloat16).to(device)
-        blob = torch.load(packed_path, map_location="cpu", weights_only=False)
-        compressed = load_compressed(blob, AutoConfig.from_pretrained(args.teacher)).to(device)
+        teacher = AutoModelForCausalLM.from_pretrained(args.teacher, revision=args.teacher_revision, dtype=torch.bfloat16).to(device)
+        blob = torch.load(packed_path, map_location="cpu", weights_only=True)
+        compressed = load_compressed(blob, AutoConfig.from_pretrained(args.teacher, revision=args.teacher_revision)).to(device)
         for name, m in [("teacher (bf16)", teacher), ("ternary", compressed)]:
             print(f"{name:15s} Telugu perplexity: {perplexity(m, eval_data, args.seq_len, 20, 4, device):.2f}")
         for q in args.prompts:

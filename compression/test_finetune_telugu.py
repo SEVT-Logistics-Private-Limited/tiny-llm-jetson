@@ -71,8 +71,8 @@ assert "resumed from step 4" in log and "step     6/6" in log, log
 print("ok  train stage + resume")
 
 log = run("merge")
-merged = LlamaForCausalLM.from_pretrained(os.path.join(out, "merged"))
-base = LlamaForCausalLM.from_pretrained(base_dir)
+merged = LlamaForCausalLM.from_pretrained(os.path.join(out, "merged"))  # nosec B615 (local test model)
+base = LlamaForCausalLM.from_pretrained(base_dir)  # nosec B615 (local test model)
 assert not torch.equal(merged.model.layers[0].self_attn.q_proj.weight, base.model.layers[0].self_attn.q_proj.weight)
 assert not any("lora" in k for k in merged.state_dict())
 print("ok  merge stage -> plain HF model with LoRA folded in")

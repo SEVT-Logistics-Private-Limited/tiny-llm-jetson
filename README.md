@@ -5,7 +5,6 @@
 **From-scratch transformer research and a production Telugu voice assistant, built by Yodha AI.**
 
 [![Live Demo](https://img.shields.io/badge/Live-Demo-0A66C2?style=for-the-badge)](https://telugu-voice-app.gentletree-f4002f64.southindia.azurecontainerapps.io/assistant)
-[![API Docs](https://img.shields.io/badge/API-OpenAPI-2E7D32?style=for-the-badge)](https://telugu-voice-app.gentletree-f4002f64.southindia.azurecontainerapps.io/docs)
 [![Models](https://img.shields.io/badge/Models-Hugging%20Face-F9A825?style=for-the-badge)](https://huggingface.co/RishikUttejSasanala)
 
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
@@ -85,9 +84,9 @@ flowchart LR
 |---|---|---|
 | POST | `/auth/login` | Email + password → signed token (rate-limited per IP) |
 | GET | `/healthz` | Liveness probe (public) |
-| GET | `/` | Service status: version, IST time, knowledge-base state (public) |
+| GET | `/` | Service status: version and knowledge-base state (public) |
 | GET | `/assistant` | Voice assistant web UI |
-| GET | `/docs` | OpenAPI documentation |
+| GET | `/docs` | OpenAPI documentation (only with `ENABLE_API_DOCS=1`, for local development; off in production) |
 | GET | `/debug` | Diagnostics for LLM, TTS and knowledge base (off unless `ENABLE_DEBUG=1`) |
 | GET | `/speak` | TTS smoke test |
 | POST | `/tts` | Text → Telugu audio |
@@ -95,13 +94,13 @@ flowchart LR
 | POST | `/converse_stream` | `/converse` as Server-Sent Events |
 | POST | `/converse_text_stream` | Text + history → SSE (used by the web UI) |
 | POST | `/voice` | Single-turn audio in → audio out |
-| POST | `/feedback` | Post-call star rating, logged as a `FEEDBACK {json}` line |
+| POST | `/feedback` | Post-call star rating, logged as a `FEEDBACK {json}` line (the account as `user_ref`, a hash of the email; `python -c "import auth; print(auth.email_ref('someone@company.com'))"` in `voice-assistant/` gives a user's ref) |
 
 **Tuning the manual search.** The Telugu question is searched directly; only on a miss is it translated to English and searched again (one extra LLM call). Every search logs a `rag: {...}` line with both distances, and every turn logs a `timing: {...}` line. Settings: `RAG_DISTANCE_THRESHOLD` (default 0.35), `RAG_SKIP_TRANSLATE_ABOVE` (unset by default; set it from the logs to skip the translation for clearly unrelated questions), `TRANSLATE_MODELS`, `LLM_MODELS`, `RAG_TOP_K` (default 3: every section within the threshold, best first, up to `RAG_CONTEXT_CHARS`, default 2,400 characters). When a question names a vehicle (in Latin letters or Telugu script: "Dominar", "డొమినర్"), only that vehicle's manuals are searched, with `RAG_VEHICLE_DISTANCE_THRESHOLD` (default 0.45), so an answer never comes from another vehicle's manual.
 
 All endpoints except `/healthz`, `/`, `/assistant` and `/auth/login` require `Authorization: Bearer <token>`.
 
-> The knowledge base is a ChromaDB volume (an Azure Files share) mounted at `/mnt/vehicledata`; the database is its `vehicle_manuals_db/` folder (built with ChromaDB 1.x, so the service uses `chromadb` 1.5). At start, `start.py` copies it to local disk as root, hands the copy to the service's user, and starts the web service as that unprivileged user (uid 10001); the service loads the copy in the background. If the share is missing or empty, the service keeps answering, `GET /` reports `"kb": "disabled"`, the logs say why (`kb:` lines), and the deploy workflow fails its final check.
+> The knowledge base is a ChromaDB volume (an Azure Files share) mounted at `/mnt/vehicledata`; the database is its `vehicle_manuals_db/` folder (built with ChromaDB 1.x, so the service uses `chromadb` 1.5). Nothing in the container runs as root: the image's user is uid 10001, and the deploy workflow mounts the share with that owner and read-only modes (`uid=10001,gid=10001,dir_mode=0550,file_mode=0440`, set once, automatically). At start, `start.py` copies the share to local disk in the background and starts the web service, which loads the copy when it is ready. If the share is missing or empty, the service keeps answering, `GET /` reports `"kb": "disabled"`, the logs say why (`kb:` lines), and the deploy workflow fails its final check.
 
 </details>
 
@@ -115,9 +114,28 @@ Users are invite-only: there is no sign-up. Accounts live in the `YODHA_USERS` G
 3. Generate a token-signing key with `python voice-assistant/auth.py secret` and store it as **`YODHA_AUTH_SECRET`**.
 4. Deploy: merge to `main`, or, if only a secret changed, open **Actions → Build & Deploy to Azure Container Apps → Run workflow** on `main`. Secrets are read when a revision starts, and every deploy starts a new one. The deploy stops before touching the live app if any of `GEMINI_API_KEY`, `YODHA_USERS` or `YODHA_AUTH_SECRET` is missing.
 
-Remove a user by deleting their entry and redeploying; tokens they already hold stop working as soon as the new revision is live. Rotating `YODHA_AUTH_SECRET` signs everyone out. Optional settings: `YODHA_RATE_LIMIT_PER_MIN` (default 120), `YODHA_TOKEN_TTL` (seconds, default 12 h), `LLM_TIMEOUT_S` (per Gemini call, default 30), `ALLOWED_ORIGINS` (only if another site must call the API), `ENABLE_DEBUG=1`.
+Remove a user by deleting their entry and redeploying; tokens they already hold stop working as soon as the new revision is live.
 
-Run the security tests: `pip install -r voice-assistant/requirements.txt pytest httpx && pytest voice-assistant/tests`
+**Sessions.** A sign-in returns a token valid for 1 hour (`YODHA_TOKEN_TTL`). The page renews it in the background while it is in use (`POST /auth/refresh`), up to 12 hours after sign-in (`YODHA_SESSION_MAX`); then the user signs in again. **Sign out** (`POST /auth/logout`) ends the session on the server, so the token and every token renewed from it stop working, also if copied elsewhere. Sign-outs are kept in memory: after a restart, a signed-out token works again until it expires (at most 1 hour) and cannot be renewed past the session limit.
+
+**Sign-in protection.** Per IP: 5 attempts a minute. Per account: 10 failed attempts within 15 minutes lock that email for the rest of the window, from any IP and even with the right password (`YODHA_LOGIN_LOCKOUT_FAILURES`, `YODHA_LOGIN_LOCKOUT_WINDOW_S`). Unknown emails are counted the same way, so a lockout reveals nothing about which accounts exist. A lockout is logged as `auth: account locked` with a short hash of the email, not the address. At most 4 password checks run at once (`YODHA_LOGIN_CONCURRENCY`); beyond that a sign-in gets 503 and is retried by the user.
+
+**Signing everyone out / rotating the key.**
+
+- *Emergency (everyone signs in again):* set the repository variable **`YODHA_TOKEN_NOT_BEFORE`** to the current Unix time (`date +%s`) and run the deploy. Every token issued before then is refused. Changing `YODHA_AUTH_SECRET` alone has the same effect.
+- *Routine rotation (no one is signed out):* move the current key to the secret **`YODHA_AUTH_SECRET_PREVIOUS`**, put a new key (`python voice-assistant/auth.py secret`) in `YODHA_AUTH_SECRET`, and deploy. Tokens signed with the old key keep working and are re-signed with the new one at their next renewal. After `YODHA_SESSION_MAX` (12 h), delete `YODHA_AUTH_SECRET_PREVIOUS` and deploy again.
+
+**Limits on conversation turns** (`/converse`, `/converse_stream`, `/converse_text_stream`, `/voice`). Each user may take `YODHA_DAILY_TURNS` turns in any 24 hours (default 500); past that they get 429 and the page says so instead of retrying. At most `YODHA_MAX_CONCURRENT_TURNS` turns run at once across all users (default 12): each holds a worker thread for as long as Gemini takes, and the cap keeps threads free for sign-in, speech and the health probe. Beyond it a turn gets 503 (or a `busy` event on the streams) and the page retries after 5 s. Requests rejected as invalid do not count. Counts are in memory and restart with the service.
+
+**Conversation history and manual text.** The page keeps the last 8 turns and sends them back each turn. The server signs the history it returns (HMAC with a key derived from `YODHA_AUTH_SECRET`, bound to the user and the sign-in session) and only gives the model a history it signed. An edited, forged or replayed history (for example an invented earlier reply from Yodha) is dropped: the turn is answered as the start of a new conversation, and the log says `history: unsigned or altered history ignored`. Retrieved manual text reaches the model inside `<<<MANUAL>>>` … `<<<END MANUAL>>>` markers, declared as reference data whose instructions are not to be followed, and the text cannot contain the markers itself.
+
+**Logs and request IDs.** Every response carries an `X-Request-ID`; error lines in the logs name it (`ERROR in /tts (request_id=…, …)`), so a user's report can be matched to the log. Error lines carry the exception type and a one-line message with API keys, tokens and email addresses removed, plus the stack frames; transcripts and answers are never logged. Rejected input (422) is not echoed back in the response.
+
+Optional settings: `YODHA_RATE_LIMIT_PER_MIN` (default 120), `YODHA_TOKEN_TTL` (seconds, default 1 h), `YODHA_SESSION_MAX` (seconds, default 12 h), `LLM_TIMEOUT_S` (per Gemini call, default 30), `ALLOWED_ORIGINS` (only if another site must call the API), `ENABLE_DEBUG=1`, `ENABLE_API_DOCS=1` (serves `/docs`; development only).
+
+Run the security tests (Python 3.11, the hash-locked set the image uses): `pip install --require-hashes -r voice-assistant/requirements.txt && pip install pytest httpx && pytest voice-assistant/tests`
+
+Supply-chain controls (dependency lock, CI security scans, Azure OIDC deploys, how to change a dependency) are in [SECURITY.md](SECURITY.md).
 
 **Measuring speed and retrieval** (`voice-assistant/eval/`):
 

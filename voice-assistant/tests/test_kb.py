@@ -11,8 +11,6 @@ import pytest  # noqa: E402
 import api  # noqa: E402
 import start  # noqa: E402
 
-UID, GID = os.getuid(), os.getgid()
-
 
 # ── start.py: copy the share to local disk ───────────────────────────────────
 def test_copy_kb_copies_and_marks_ready(tmp_path):
@@ -21,7 +19,7 @@ def test_copy_kb_copies_and_marks_ready(tmp_path):
     (src / "chroma.sqlite3").write_bytes(b"db")
     (src / "index" / "data.bin").write_bytes(b"x" * 10)
     dst, ready, failed = tmp_path / "local" / "kb", tmp_path / "local" / "kb.ready", tmp_path / "local" / "kb.failed"
-    assert start.copy_kb(str(src), str(dst), UID, GID, str(ready), str(failed))
+    assert start.copy_kb(str(src), str(dst), str(ready), str(failed))
     assert (dst / "chroma.sqlite3").read_bytes() == b"db" and (dst / "index" / "data.bin").exists()
     assert ready.exists() and not failed.exists() and not (tmp_path / "local" / "kb.tmp").exists()
 
@@ -30,7 +28,7 @@ def test_copy_kb_replaces_an_old_copy(tmp_path):
     src, dst = tmp_path / "share", tmp_path / "kb"
     src.mkdir(); (src / "new.txt").write_text("new")
     dst.mkdir(); (dst / "old.txt").write_text("old")
-    assert start.copy_kb(str(src), str(dst), UID, GID, str(tmp_path / "r"), str(tmp_path / "f"))
+    assert start.copy_kb(str(src), str(dst), str(tmp_path / "r"), str(tmp_path / "f"))
     assert sorted(os.listdir(dst)) == ["new.txt"]
 
 
@@ -40,18 +38,48 @@ def test_copy_kb_records_why_it_failed(tmp_path, make_src):
     make_src(src)
     ready, failed = tmp_path / "kb.ready", tmp_path / "kb.failed"
     ready.write_text("stale from an earlier start")
-    assert not start.copy_kb(str(src), str(tmp_path / "kb"), UID, GID, str(ready), str(failed))
+    assert not start.copy_kb(str(src), str(tmp_path / "kb"), str(ready), str(failed))
     assert not ready.exists() and "missing or empty" in failed.read_text()
 
 
-def test_start_as_normal_user_runs_the_server_without_copying(monkeypatch):
-    if os.geteuid() == 0:
-        pytest.skip("checks the non-root path")
-    seen = {}
-    monkeypatch.setattr(start, "_copy_in_background", lambda *a: pytest.fail("must not copy without root"))
+def _fake_exec(monkeypatch, seen):
     monkeypatch.setattr(start.os, "execvp", lambda f, args: seen.update(args=args))
+
+
+def test_start_without_kb_source_runs_the_server_without_copying(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(start.os, "geteuid", lambda: 10001)
+    monkeypatch.setattr(start, "KB_SOURCE", "")
+    monkeypatch.setattr(start, "_copy_in_background", lambda: pytest.fail("no KB_SOURCE, no copy"))
+    _fake_exec(monkeypatch, seen)
     start.main()
     assert seen["args"][:2] == ["uvicorn", "api:app"]
+
+
+def test_start_copies_as_the_service_user_then_runs_the_server(monkeypatch):
+    seen, copies = {}, []
+    monkeypatch.setattr(start.os, "geteuid", lambda: 10001)
+    monkeypatch.setattr(start, "KB_SOURCE", "/mnt/share")
+    monkeypatch.setattr(start, "_copy_in_background", lambda: copies.append(1))
+    _fake_exec(monkeypatch, seen)
+    start.main()
+    assert copies == [1] and seen["args"][:2] == ["uvicorn", "api:app"]
+
+
+def test_start_refuses_to_run_as_root(monkeypatch):
+    monkeypatch.setattr(start.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(start, "_copy_in_background", lambda: pytest.fail("no copy as root"))
+    monkeypatch.setattr(start.os, "execvp", lambda *a: pytest.fail("must not start the server as root"))
+    with pytest.raises(SystemExit) as e:
+        start.main()
+    assert "root" in str(e.value)
+
+
+def test_start_never_changes_user():
+    """The privilege drop is gone: nothing in start.py can switch users."""
+    src = open(start.__file__).read()
+    for call in ("setuid", "setgid", "setgroups", "chown", "pwd"):
+        assert call not in src, call
 
 
 # ── api.py: wait for the copy ────────────────────────────────────────────────
@@ -116,25 +144,37 @@ def test_context_stays_within_its_budget_and_has_no_repeats(kb, monkeypatch):
     assert ctx["source"] == "a.pdf, c.pdf"
 
 
-def test_start_as_root_copies_then_serves_as_the_unprivileged_user(tmp_path):
-    """The container path: copy as root, then run the server as SERVICE_USER (here: nobody)."""
-    if os.geteuid() != 0:
-        pytest.skip("needs root, like the container's entry point")
-    import subprocess
-    src = tmp_path / "share"; src.mkdir(); (src / "chroma.sqlite3").write_bytes(b"db")
-    import tempfile
-    from pathlib import Path
-    out = Path(tempfile.mkdtemp(dir="/tmp")); os.chmod(out, 0o777)   # pytest's own folders are root-only
-    env = dict(os.environ, SERVICE_USER="nobody", KB_SOURCE=str(src), KB_PATH=str(tmp_path / "kb"),
-               KB_READY_FILE=str(tmp_path / "kb.ready"), KB_FAILED_FILE=str(tmp_path / "kb.failed"))
-    code = ("import start; start.SERVER = ['sh', '-c', 'id -u > %s/uid']; start.main()" % out)
-    subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(HERE), env=env, check=True, timeout=30)
+def test_start_end_to_end_as_an_unprivileged_user():
+    """The container path, for real: an unprivileged process copies the share and starts the server."""
     import pwd
-    nobody = pwd.getpwnam("nobody").pw_uid
-    for _ in range(50):
-        if (tmp_path / "kb.ready").exists():
-            break
-        import time; time.sleep(0.1)
-    assert (out / "uid").read_text().strip() == str(nobody)          # the server is not root
-    assert (tmp_path / "kb.ready").exists()
-    assert os.stat(tmp_path / "kb" / "chroma.sqlite3").st_uid == nobody   # and owns its copy
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+    from pathlib import Path
+    python, user = sys.executable, None
+    if os.geteuid() == 0:   # some test containers run as root: drop to nobody, as the image does
+        python, user = shutil.which("python3"), pwd.getpwnam("nobody").pw_uid
+    base = Path(tempfile.mkdtemp(dir="/tmp"))   # world-traversable, unlike pytest's tmp_path as root
+    try:
+        share, state = base / "share", base / "state"
+        share.mkdir(); state.mkdir()
+        (share / "chroma.sqlite3").write_bytes(b"db")
+        shutil.copy(start.__file__, base / "start.py")
+        for path, mode in ((base, 0o755), (share, 0o755), (share / "chroma.sqlite3", 0o644), (state, 0o777),
+                           (base / "start.py", 0o644)):
+            os.chmod(path, mode)
+        env = dict(os.environ, KB_SOURCE=str(share), KB_PATH=str(state / "kb"),
+                   KB_READY_FILE=str(state / "kb.ready"), KB_FAILED_FILE=str(state / "kb.failed"))
+        code = f"import start; start.SERVER = ['sh', '-c', 'id -u > {state}/uid']; start.main()"
+        subprocess.run([python, "-c", code], cwd=base, env=env, check=True, timeout=30, user=user)
+        for _ in range(50):
+            if (state / "kb.ready").exists() or (state / "kb.failed").exists():
+                break
+            time.sleep(0.1)
+        assert (state / "kb.ready").exists(), (state / "kb.failed").read_text()
+        assert (state / "uid").read_text().strip() == str(user if user is not None else os.geteuid())
+        assert (state / "uid").read_text().strip() != "0"
+        assert (state / "kb" / "chroma.sqlite3").read_bytes() == b"db"
+    finally:
+        shutil.rmtree(base, ignore_errors=True)

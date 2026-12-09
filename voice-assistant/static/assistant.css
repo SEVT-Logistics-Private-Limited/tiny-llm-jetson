@@ -90,6 +90,15 @@ body{display:flex;align-items:center;justify-content:center;background:#0a0f0a}
 .test-btn:active{transform:scale(.98)}
 .test-btn.testing{opacity:.5;pointer-events:none}
 
+.signout-btn{
+  margin-top:12px;padding:10px 16px;min-height:44px;
+  background:none;border:none;border-radius:10px;
+  color:#5a7050;font-size:13px;font-weight:500;cursor:pointer;
+  transition:color .15s;
+}
+.signout-btn:hover{color:#b0d890}
+.signout-btn:focus-visible{outline:2px solid #88c06080;outline-offset:2px}
+
 .disclaimer{width:100%;margin-top:20px;font-size:12px;color:#3a4c34;line-height:1.6;padding-bottom:max(24px,env(safe-area-inset-bottom,24px))}
 
 /* ── CALL SCREEN ── */

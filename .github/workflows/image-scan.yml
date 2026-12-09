@@ -1,0 +1,67 @@
+name: Image scan
+
+# Builds the production image exactly as deploy.yml does and scans it (OS packages and
+# Python packages) with Trivy. Runs when the image's inputs change, and weekly, because new
+# CVEs are published against an image that has not changed.
+on:
+  pull_request:
+    paths:
+      - "voice-assistant/**"
+      - ".dockerignore"
+      - ".github/workflows/image-scan.yml"
+      - ".github/scripts/image_smoke_test.sh"
+  push:
+    branches: [main]
+    paths:
+      - "voice-assistant/**"
+      - ".dockerignore"
+  schedule:
+    - cron: "41 3 * * 1"   # Mondays 03:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Trivy runs from its official image, pinned by digest (no third-party action code).
+  TRIVY_IMAGE: aquasec/trivy:0.69.1@sha256:1c78ed1ef824ab8bb05b04359d186e4c1229d0b3e67005faacb54a7d71974f73
+
+jobs:
+  scan:
+    name: Container image (Trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build --file voice-assistant/Dockerfile --tag yodha-scan:${{ github.sha }} .
+
+      # Runs the image as uid 10001 with a read-only root filesystem, no capabilities, no
+      # privilege escalation and no network; it must serve and load a knowledge base, and
+      # refuse to start as root. Azure Container Apps cannot enforce a read-only root
+      # filesystem, so this is where that property is held.
+      - name: Smoke test (non-root, read-only, no capabilities)
+        run: .github/scripts/image_smoke_test.sh yodha-scan:${{ github.sha }}
+
+      # Fails on HIGH or CRITICAL vulnerabilities that have a fix available. Unfixed ones
+      # cannot be acted on by upgrading and are listed in the full report below instead.
+      - name: Scan (blocking, fixable HIGH/CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            --no-progress yodha-scan:${{ github.sha }}
+
+      - name: Full report (all severities, including unfixed)
+        if: always()
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --scanners vuln --no-progress --format table yodha-scan:${{ github.sha }} || true

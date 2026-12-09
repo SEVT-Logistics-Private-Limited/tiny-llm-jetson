@@ -1,0 +1,135 @@
+name: Security
+
+# Dependency audit, static analysis and secret scanning. Runs on every pull request, on main,
+# and weekly, so a vulnerability published after a merge is still reported.
+# The container image scan is in image-scan.yml (it builds the image, so it only runs when
+# the image's inputs change).
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"   # Mondays 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_AUDIT_VERSION: "2.10.1"
+  BANDIT_VERSION: "1.9.4"
+  GITLEAKS_VERSION: "8.30.0"
+  GITLEAKS_SHA256: "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e"   # gitleaks_8.30.0_linux_x64.tar.gz
+
+jobs:
+  dependency-audit:
+    name: Dependency audit (pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Install pip-audit
+        run: pip install "pip-audit==${PIP_AUDIT_VERSION}"
+
+      - name: Load accepted exceptions
+        run: |
+          ignores=$(grep -oE '^[A-Z]+-[0-9A-Za-z-]+' .github/pip-audit-ignore.txt | sed 's/^/--ignore-vuln /' | tr '\n' ' ')
+          echo "IGNORES=$ignores" >> "$GITHUB_ENV"
+          echo "Accepted exceptions: $ignores"
+
+      # Audits the exact locked set the image installs, transitive dependencies included.
+      - name: Audit voice-assistant/requirements.txt
+        run: pip-audit --require-hashes --disable-pip --progress-spinner off -r voice-assistant/requirements.txt $IGNORES
+
+      # torch comes from the PyTorch CPU index as "X.Y.Z+cpu", which the PyPI advisory database
+      # cannot match, so pip-audit skips it above. Audit the same upstream release by version.
+      - name: Audit torch (CPU build) by upstream version
+        run: |
+          v=$(grep -oE '^torch==[0-9.]+' voice-assistant/requirements.txt | cut -d= -f3)
+          test -n "$v" || { echo "::error::torch is not pinned in voice-assistant/requirements.txt"; exit 1; }
+          echo "torch==$v" > /tmp/torch-req.txt
+          pip-audit --disable-pip --no-deps --progress-spinner off -r /tmp/torch-req.txt $IGNORES
+
+  static-analysis:
+    name: Static analysis (bandit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Install bandit
+        run: pip install "bandit==${BANDIT_VERSION}"
+
+      # Gate: the deployed service must have no medium- or high-severity finding.
+      - name: Scan voice-assistant (blocking)
+        run: bandit -r voice-assistant -x voice-assistant/tests --severity-level medium --confidence-level medium
+
+      # Research and training code: reported, not blocking yet. The known findings
+      # (torch.load without weights_only, unpinned Hugging Face downloads) are fixed in a
+      # later hardening phase, after which this step becomes blocking too.
+      - name: Scan research and compression code (report only)
+        continue-on-error: true
+        run: bandit -r research compression experiments -x experiments/tests --severity-level medium --confidence-level medium
+
+  secret-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout (full history)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          lfs: false
+          persist-credentials: false
+
+      # The gitleaks GitHub Action needs a paid licence for organisation repos, so the
+      # release binary is used directly, verified against a pinned SHA-256.
+      - name: Install gitleaks
+        run: |
+          curl -sSfL -o /tmp/gitleaks.tgz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tgz" | sha256sum --check --strict
+          tar -xzf /tmp/gitleaks.tgz -C /tmp gitleaks
+
+      # Pull requests and pushes scan only the new commits; the weekly and manual runs scan
+      # the whole history. Findings are redacted in the log.
+      - name: Scan
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          range=""
+          if [ "$EVENT" = "pull_request" ]; then
+            range="$PR_BASE..$PR_HEAD"
+          elif [ "$EVENT" = "push" ] && [ -n "$PUSH_BEFORE" ] && ! printf '%s' "$PUSH_BEFORE" | grep -qE '^0+$'; then
+            range="$PUSH_BEFORE..$SHA"
+          fi
+          echo "Scanning: ${range:-full history}"
+          # --verbose names each finding's rule, file, line and commit (the value stays redacted).
+          # Accepted test placeholders are allowlisted, value by value, in .gitleaks.toml.
+          /tmp/gitleaks git . --redact --verbose --no-banner --exit-code 1 ${range:+--log-opts="$range"}

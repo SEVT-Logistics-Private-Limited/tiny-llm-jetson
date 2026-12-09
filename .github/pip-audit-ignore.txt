@@ -1,0 +1,17 @@
+# Known vulnerabilities that do not apply to this service, skipped by the dependency audit
+# (.github/workflows/security.yml). One advisory ID per line, then why it does not apply.
+# Every entry needs a reason and a review date. Remove an entry as soon as a fixed version
+# exists: the audit then fails until the dependency is upgraded.
+#
+# chromadb 1.5.9: all four need Chroma's HTTP server (the /api/v2/... endpoints and its
+# RBAC/auth providers). The service only uses the embedded chromadb.PersistentClient
+# in-process (api.py); no Chroma server is ever started or exposed. No fixed version yet.
+PYSEC-2026-311    # CVE-2026-45829  pre-auth code injection via Chroma server collections API      review 2027-03-01
+PYSEC-2026-3814   # CVE-2026-45833  authenticated code injection via Chroma server API             review 2027-03-01
+PYSEC-2026-3815   # CVE-2026-45831  SimpleRBACAuthorizationProvider tenant check (server auth)     review 2027-03-01
+PYSEC-2026-3813   # CVE-2026-45830  cross-tenant access via Chroma server API                      review 2027-03-01
+#
+# torch: deserialization in the .pt2 (torch.export) loading handler, local attack only.
+# The service never loads .pt2 files; it only runs a sentence-transformers model baked into
+# the image at build time. No fixed version yet.
+PYSEC-2026-139    # CVE-2026-4538   torch .pt2 loading handler deserialization (local)            review 2027-03-01
