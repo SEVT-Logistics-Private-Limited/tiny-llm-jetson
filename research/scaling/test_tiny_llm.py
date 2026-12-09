@@ -2,7 +2,7 @@ import torch, torch.nn as nn
 from torch.nn import functional as F
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
-ckpt = torch.load("tiny_llm.pt", map_location=device, weights_only=False)
+ckpt = torch.load("tiny_llm.pt", map_location=device, weights_only=True)
 cfg = ckpt["config"]
 block_size, n_embd, n_head, n_layer = cfg["block_size"], cfg["n_embd"], cfg["n_head"], cfg["n_layer"]
 stoi = ckpt["stoi"]

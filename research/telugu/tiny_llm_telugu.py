@@ -17,7 +17,9 @@ torch.manual_seed(1337)
 
 # ── LOAD TELUGU DATA ─────────────────────────────────────────────
 print("Loading Telugu data...")
-ds   = load_dataset("ai4bharat/samanantar", "te", split="train[:50000]")
+# Pinned to a commit: a dataset repo can be changed under the same name.
+ds   = load_dataset("ai4bharat/samanantar", "te", split="train[:50000]",
+                    revision="ead34c5b22a0354d350e7dfdd6aece7df5a48f37")
 text = " ".join([item["tgt"] for item in ds])
 print(f"Corpus: {len(text):,} characters")
 

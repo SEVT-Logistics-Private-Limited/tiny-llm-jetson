@@ -76,6 +76,9 @@ KB_PATH = os.environ.get("KB_PATH", "/mnt/vehicledata")
 KB_READY_FILE = os.environ.get("KB_READY_FILE", "")
 KB_FAILED_FILE = os.environ.get("KB_FAILED_FILE", "")
 KB_WAIT_S = float(os.environ.get("KB_WAIT_S", "900"))
+# The embedding model, pinned to the commit the image bakes in (Dockerfile EMBED_MODEL_REVISION).
+EMBED_MODEL = "intfloat/multilingual-e5-small"
+EMBED_MODEL_REVISION = os.environ.get("EMBED_MODEL_REVISION", "614241f622f53c4eeff9890bdc4f31cfecc418b3")
 
 def _wait_for_kb_copy():
     """True once start.py's copy is ready; False if it failed or never finished."""
@@ -105,7 +108,7 @@ def _load_kb():
         _os.environ.setdefault("HF_DATASETS_OFFLINE", "1")
         from sentence_transformers import SentenceTransformer
         import chromadb
-        em = SentenceTransformer("intfloat/multilingual-e5-small")
+        em = SentenceTransformer(EMBED_MODEL, revision=EMBED_MODEL_REVISION)
         cc = chromadb.PersistentClient(path=KB_PATH)
         mc = cc.get_collection("vehicle_manuals")
         _embed_model = em

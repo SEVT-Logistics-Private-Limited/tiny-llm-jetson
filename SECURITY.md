@@ -39,6 +39,43 @@ install fails in CI. Regenerate the lock on that branch as above.
 a reason and a review date. Only add one when the vulnerable code path is provably unused,
 and remove it as soon as a fixed version exists.
 
+## Container runtime
+
+| Control | Where | What it stops |
+|---|---|---|
+| Image runs as uid 10001 (`USER 10001:10001`) | `voice-assistant/Dockerfile` | A bug in the service, or in any of its dependencies, acting as root inside the container |
+| No root start-up step; `start.py` refuses to run as root | `voice-assistant/start.py` | A runtime override (`--user 0`) silently restoring root |
+| Share mounted for uid 10001, read-only modes | `deploy.yml`, `.github/scripts/aca_share_mount.py` | The service rewriting the shared knowledge base, or needing root to read it |
+| Single writable path `/var/lib/yodha` (plus `/tmp`) | `Dockerfile` | Writes anywhere else in the image (code, model cache, HTML) |
+| Hardened smoke test: `--read-only`, `--cap-drop ALL`, `no-new-privileges`, `--network none` | `image-scan.yml`, `.github/scripts/image_smoke_test.sh` | A change that needs root, a writable image, a capability or network at start-up; the image must serve and load a knowledge base under all four |
+| Embedding model baked in, `HF_HUB_OFFLINE=1` | `Dockerfile` | The running service fetching code or weights from the Hugging Face Hub |
+
+Azure Container Apps does not offer a read-only root filesystem or capability settings, so
+production cannot enforce them; the smoke test holds the image to them so that any runtime
+that can (Kubernetes, `docker run`) may turn them on without breaking the service.
+
+The first deploy after this change sets the share's mount options (one extra revision, logged
+as "Setting Azure Files mount options"); later deploys find them set and skip the step.
+
+## Models and data
+
+| Rule | Enforced by |
+|---|---|
+| `torch.load(..., weights_only=True)` everywhere: a full unpickle runs code from the file | `tests/test_ml_safety.py` (static scan of every `.py` file) |
+| No `trust_remote_code=True`, no `pickle`/`joblib` loads, no `allow_pickle` | `tests/test_ml_safety.py` |
+| Every Hugging Face Hub model and dataset load is pinned to a full commit hash (`revision=`) | `tests/test_ml_safety.py`, bandit B615 |
+| The image and `api.py` load the same embedding-model commit | `tests/test_ml_safety.py` |
+
+The compression scripts refuse a Hub repo they have no pin for: pass its commit hash with
+`--base-revision`, `--teacher-revision`, `--text-revision` or `--dataset-revision`. Local
+folders need none. To move a pin, read the repo's commit history on the Hub first, then
+update the hash in the script (and for the embedding model, `EMBED_MODEL_REVISION` in the
+Dockerfile, which the test keeps in step with `api.py`).
+
+New checkpoints should be saved as safetensors where the format allows it. The existing
+`.pt` checkpoints hold only tensors, dicts, numbers and strings, so `weights_only=True` loads
+them (the compression test suites check resume and export/reload under it).
+
 ## Deploy credentials: switching to Azure OIDC
 
 `deploy.yml` logs in to Azure with OpenID Connect when the `AZURE_CLIENT_ID` secret exists:

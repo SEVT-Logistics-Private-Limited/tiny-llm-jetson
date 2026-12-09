@@ -20,6 +20,11 @@ SIZES = {   # rung: (checkpoint file, parameters reported by the training run, H
     "3b": ("tiny_llm_3b.pt", 2_999_532_432, "RishikUttejSasanala/tiny-llm-3b"),
     "5b": ("tiny_llm_5b.pt", 3_072_828_000, "RishikUttejSasanala/tiny-llm-5b"),
 }
+# Downloads are pinned to a commit, so a changed repo cannot swap the weights under the same name.
+HUB_REVISIONS = {
+    "RishikUttejSasanala/tiny-llm-3b": "14b1c07094bd3bb31d311195c973ddd6d0129f9f",
+    "RishikUttejSasanala/tiny-llm-5b": "86463d931972d180bc40617291545b24d2d5d03a",
+}
 TRAIN_TEXT = "to be or not to be that is the question " * 200   # the corpus every scaling rung used
 SEEDS = ["to be", "that i", "questi", "be or "]
 
@@ -73,7 +78,7 @@ def find_checkpoint(rung, path):
     except ImportError:
         sys.exit(f"{path} not found. pip install huggingface_hub, or download it from https://huggingface.co/{repo}")
     print(f"downloading {filename} from https://huggingface.co/{repo} ...")
-    return hf_hub_download(repo, filename)
+    return hf_hub_download(repo, filename, revision=HUB_REVISIONS[repo])
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
@@ -85,7 +90,7 @@ def main(argv=None):
 
     torch.manual_seed(1337)
     path = find_checkpoint(args.rung, args.ckpt)
-    ckpt = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
+    ckpt = torch.load(path, map_location="cpu", mmap=True, weights_only=True)
     cfg, stoi = ckpt["config"], ckpt["stoi"]
     itos = {i: c for c, i in stoi.items()}
     encode = lambda s: [stoi[c] for c in s]

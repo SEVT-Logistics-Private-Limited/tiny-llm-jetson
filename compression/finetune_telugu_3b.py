@@ -134,7 +134,7 @@ def train_lora(model, tok, train_data, cfg, out_dir, device):
                                               0.5 * (1 + math.cos(math.pi * min(s, total) / total)))
     state_path, step = os.path.join(out_dir, "train_state.pt"), 0
     if os.path.exists(state_path):
-        st = torch.load(state_path, map_location="cpu", weights_only=False)
+        st = torch.load(state_path, map_location="cpu", weights_only=True)
         missing = set(st["lora"]) - set(dict(model.named_parameters()))
         assert not missing, f"checkpoint does not match model: {sorted(missing)[:3]}"
         model.load_state_dict(st["lora"], strict=False)
@@ -212,15 +212,39 @@ def split_qa(convs, eval_frac, seed=1337):
     return convs[n_eval:], convs[:n_eval]
 
 
+# ── Hugging Face Hub pins ───────────────────────────────────────────────────────
+# Hub repos are loaded at a fixed commit: a repo can be changed under the same name, and a
+# changed model or tokenizer would run here unseen. A local folder needs no pin. Another Hub
+# repo needs its commit hash (--*-revision). Kept in this file so it still runs on its own.
+PINNED_REVISIONS = {
+    "meta-llama/Llama-3.2-3B-Instruct": "0cb88a4f764b7a12671c53f0838cd831a0843b95",
+    "ai4bharat/samanantar": "ead34c5b22a0354d350e7dfdd6aece7df5a48f37",   # dataset
+}
+
+
+def hub_revision(name, explicit=None, flag="--revision"):
+    """The commit to load `name` at: the explicit one, the pinned one, or None for a local folder."""
+    if explicit:
+        return explicit
+    if name is None or os.path.isdir(name):
+        return None
+    if name in PINNED_REVISIONS:
+        return PINNED_REVISIONS[name]
+    raise SystemExit(f"{name} is not pinned: pass its commit hash with {flag} "
+                     f"(https://huggingface.co/{name}/commits/main)")
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────────
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=["train", "merge", "eval"])
     ap.add_argument("--base", default="meta-llama/Llama-3.2-3B-Instruct")
+    ap.add_argument("--base-revision", default=None, help="commit of --base on the Hub (default: the pinned one)")
     ap.add_argument("--out", default="/content/drive/MyDrive/telugu-3b")
     ap.add_argument("--qa", nargs="+", help="Telugu Q&A files (.jsonl or .csv)")
     ap.add_argument("--text-dataset", default=None, help="optional raw Telugu text, e.g. ai4bharat/samanantar")
     ap.add_argument("--text-config", default="te")
+    ap.add_argument("--text-revision", default=None, help="commit of --text-dataset on the Hub")
     ap.add_argument("--text-split", default="train[:100000]")
     ap.add_argument("--text-field", default="tgt")
     ap.add_argument("--text-mix", type=float, default=0.2, help="share of batch slots filled with raw text")
@@ -241,11 +265,14 @@ def main():
     ap.add_argument("--save-minutes", type=float, default=30)
     ap.add_argument("--n-samples", type=int, default=8, help="eval: questions to answer side by side")
     args = ap.parse_args()
+    args.base_revision = hub_revision(args.base, args.base_revision, "--base-revision")
+    if args.text_dataset:
+        args.text_revision = hub_revision(args.text_dataset, args.text_revision, "--text-revision")
 
     from transformers import AutoModelForCausalLM, AutoTokenizer
     os.makedirs(args.out, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tok = AutoTokenizer.from_pretrained(args.base)
+    tok = AutoTokenizer.from_pretrained(args.base, revision=args.base_revision)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     merged_dir = os.path.join(args.out, "merged")
@@ -262,12 +289,12 @@ def main():
         text = []
         if args.text_dataset:
             from datasets import load_dataset
-            ds = load_dataset(args.text_dataset, args.text_config, split=args.text_split)
+            ds = load_dataset(args.text_dataset, args.text_config, split=args.text_split, revision=args.text_revision)
             text = text_chunks([r[args.text_field] for r in ds if r[args.text_field]], tok, args.max_len)
             print(f"raw Telugu text chunks: {len(text):,} x {args.max_len} tokens")
         steps = args.steps or math.ceil(args.epochs * len(qa) / ((1 - (args.text_mix if text else 0)) *
                                                                  args.batch_size * args.grad_accum))
-        model = AutoModelForCausalLM.from_pretrained(args.base, dtype=torch.bfloat16).to(device)
+        model = AutoModelForCausalLM.from_pretrained(args.base, revision=args.base_revision, dtype=torch.bfloat16).to(device)
         model.config.use_cache = False
         model.gradient_checkpointing_enable()
         model.enable_input_require_grads()
@@ -280,7 +307,7 @@ def main():
 
     elif args.stage == "merge":
         from peft import PeftModel
-        base = AutoModelForCausalLM.from_pretrained(args.base, dtype=torch.bfloat16)
+        base = AutoModelForCausalLM.from_pretrained(args.base, revision=args.base_revision, dtype=torch.bfloat16)
         model = PeftModel.from_pretrained(base, os.path.join(args.out, "adapter")).merge_and_unload()
         model.save_pretrained(merged_dir); tok.save_pretrained(merged_dir)
         print(f"merged model saved -> {merged_dir}")
@@ -291,8 +318,8 @@ def main():
         held = [e for e in held if any(l != IGNORE for l in e[1])]
         sample = eval_convs[:args.n_samples]
         results = {}
-        for name, path in [("base", args.base), ("fine-tuned", merged_dir)]:
-            model = AutoModelForCausalLM.from_pretrained(path, dtype=torch.bfloat16).to(device).eval()
+        for name, path, revision in [("base", args.base, args.base_revision), ("fine-tuned", merged_dir, None)]:
+            model = AutoModelForCausalLM.from_pretrained(path, revision=revision, dtype=torch.bfloat16).to(device).eval()
             answers = [answer(model, tok, first_turn(c)[0], device, args.system) for c in sample]
             results[name] = answers
             print(f"{name:11s} held-out answer loss {eval_loss(model, held, tok, device):.3f} | "
