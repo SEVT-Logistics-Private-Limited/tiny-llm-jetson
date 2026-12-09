@@ -5,6 +5,36 @@
 Do not open a public issue. Report it privately through GitHub's
 **Security → Report a vulnerability** on this repository, with steps to reproduce.
 
+## Threat model
+
+`docs/threat-model.md`: assets, trust boundaries, threats with their mitigations and the
+risk that remains, and the changes that call for a new review.
+
+## Branch protection
+
+`main` is protected by the repository ruleset in `.github/rulesets/main.json`:
+- no deletion or force-push
+- pull requests only, with one approval; stale approvals are dismissed, and the last push
+  must be approved by someone else
+- review conversations resolved
+- required checks: tests, pip-audit, bandit, gitleaks and CodeQL, on an up-to-date branch
+
+Repository admins can bypass it for pull requests only, so a sole maintainer is never locked
+out, and GitHub records every bypass. A test (`tests/test_supply_chain.py`) keeps the required
+check names equal to the workflow job names, so renaming a job cannot block every merge.
+
+Apply it once, as a repository admin (the CI token cannot change repository administration):
+
+```bash
+gh api -X POST repos/SEVT-Logistics-Private-Limited/tiny-llm-jetson/rulesets --input .github/rulesets/main.json
+```
+
+To change it later, edit the file, then run
+`gh api -X PUT repos/SEVT-Logistics-Private-Limited/tiny-llm-jetson/rulesets/<id> --input .github/rulesets/main.json`
+(find the id with `gh api repos/SEVT-Logistics-Private-Limited/tiny-llm-jetson/rulesets`).
+Also enable **Settings → Code security → Private vulnerability reporting**, which the
+reporting section above relies on.
+
 ## Supply-chain controls
 
 | Control | Where | What it stops |

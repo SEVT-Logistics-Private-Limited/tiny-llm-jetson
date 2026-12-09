@@ -75,3 +75,24 @@ def test_every_local_module_the_service_imports_is_in_the_image():
     allowed = set(re.findall(r"^!voice-assistant/(\w+)\.py$", (ROOT / ".dockerignore").read_text(), re.M))
     assert needed <= copied, f"not copied into the image: {needed - copied}"
     assert needed <= allowed, f"excluded by .dockerignore: {needed - allowed}"
+
+
+def test_branch_ruleset_requires_checks_that_exist_and_always_run():
+    """A required check that is renamed, or only runs for some paths, blocks every merge."""
+    import json
+    import yaml
+    ruleset = json.loads((ROOT / ".github" / "rulesets" / "main.json").read_text())
+    rules = {r["type"]: r.get("parameters", {}) for r in ruleset["rules"]}
+    assert {"deletion", "non_fast_forward", "pull_request", "required_status_checks"} <= set(rules)
+    assert rules["pull_request"]["required_approving_review_count"] >= 1
+    assert all(a["bypass_mode"] == "pull_request" for a in ruleset["bypass_actors"])   # never direct pushes
+    required = {c["context"] for c in rules["required_status_checks"]["required_status_checks"]}
+    always_run = {"CodeQL"}                       # GitHub's default CodeQL setup reports this check
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        wf = yaml.safe_load(path.read_text())
+        on = wf.get(True, wf.get("on"))
+        pr = on.get("pull_request", "absent") if isinstance(on, dict) else "absent"
+        if pr == "absent" or (isinstance(pr, dict) and pr.get("paths")):
+            continue                               # not run on every pull request
+        always_run |= {job.get("name", key) for key, job in wf["jobs"].items()}
+    assert required and required <= always_run, required - always_run
