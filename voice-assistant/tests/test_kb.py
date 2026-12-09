@@ -38,9 +38,9 @@ def test_copy_kb_makes_a_read_only_share_writable_for_its_owner(tmp_path):
         dst = tmp_path / "kb"
         assert start.copy_kb(str(src), str(dst), str(tmp_path / "r"), str(tmp_path / "f"))
         for path in (dst, dst / "index"):
-            assert os.stat(path).st_mode & 0o777 == 0o750
+            assert os.stat(path).st_mode & 0o777 == 0o700
         for path in (dst / "chroma.sqlite3", dst / "index" / "data.bin"):
-            assert os.stat(path).st_mode & 0o777 == 0o640
+            assert os.stat(path).st_mode & 0o777 == 0o600
     finally:
         for d in (src, src / "index"):
             os.chmod(d, 0o750)

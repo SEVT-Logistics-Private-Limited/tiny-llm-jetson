@@ -29,13 +29,13 @@ SERVER = ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]  # nosec 
 def _make_writable(path):
     """The share is mounted read-only (dirs 0550, files 0440) and copytree keeps those modes.
     ChromaDB opens its SQLite file read-write and adds journal files, so the local copy must
-    be writable by its owner (the service user), and by nobody else."""
-    os.chmod(path, 0o750)
+    be writable by its owner (the service user); nobody else needs any access."""
+    os.chmod(path, 0o700)
     for root, dirs, files in os.walk(path):
         for name in dirs:
-            os.chmod(os.path.join(root, name), 0o750)
+            os.chmod(os.path.join(root, name), 0o700)
         for name in files:
-            os.chmod(os.path.join(root, name), 0o640)
+            os.chmod(os.path.join(root, name), 0o600)
 
 
 def copy_kb(src, dst, ready_file, failed_file):
