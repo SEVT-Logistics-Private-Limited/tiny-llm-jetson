@@ -74,6 +74,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YODHA_USERS: ${{ secrets.YODHA_USERS }}
           YODHA_AUTH_SECRET: ${{ secrets.YODHA_AUTH_SECRET }}
+          YODHA_AUTH_SECRET_PREVIOUS: ${{ secrets.YODHA_AUTH_SECRET_PREVIOUS }}
+          YODHA_TOKEN_NOT_BEFORE: ${{ vars.YODHA_TOKEN_NOT_BEFORE }}
         run: |
           missing=0
           for v in GEMINI_API_KEY YODHA_USERS YODHA_AUTH_SECRET; do
@@ -85,6 +87,15 @@ jobs:
           if [ -n "$YODHA_USERS" ] && printf '%s' "$YODHA_USERS" | tr ',' '\n' | grep -qvE "$entry"; then
             echo "::error::YODHA_USERS has an entry that is not in the form email:pbkdf2_sha256\$... (create entries with voice-assistant/auth.py hash)"; missing=1
           fi
+          # Optional: the previous signing key during a key rotation (see README, Access control).
+          if [ -n "$YODHA_AUTH_SECRET_PREVIOUS" ]; then
+            if [ ${#YODHA_AUTH_SECRET_PREVIOUS} -lt 32 ]; then echo "::error::YODHA_AUTH_SECRET_PREVIOUS must be at least 32 characters"; missing=1; fi
+            if [ "$YODHA_AUTH_SECRET_PREVIOUS" = "$YODHA_AUTH_SECRET" ]; then echo "::error::YODHA_AUTH_SECRET_PREVIOUS must differ from YODHA_AUTH_SECRET"; missing=1; fi
+          fi
+          # Optional repository variable: Unix time before which every token is refused.
+          if [ -n "$YODHA_TOKEN_NOT_BEFORE" ] && ! printf '%s' "$YODHA_TOKEN_NOT_BEFORE" | grep -qE '^[0-9]{1,12}$'; then
+            echo "::error::Repository variable YODHA_TOKEN_NOT_BEFORE must be a Unix timestamp (date +%s)"; missing=1
+          fi
           exit $missing
 
       # Store keys as Container Apps secrets (not plain env vars), then reference them.
@@ -94,7 +105,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YODHA_USERS: ${{ secrets.YODHA_USERS }}
           YODHA_AUTH_SECRET: ${{ secrets.YODHA_AUTH_SECRET }}
+          YODHA_AUTH_SECRET_PREVIOUS: ${{ secrets.YODHA_AUTH_SECRET_PREVIOUS }}
         run: |
+          # Always stored, so the app's env reference never dangles; "none" means no previous key.
           az containerapp secret set \
             --name ${{ secrets.CONTAINER_APP_NAME }} \
             --resource-group ${{ secrets.RESOURCE_GROUP }} \
@@ -102,6 +115,7 @@ jobs:
               "gemini-api-key=$GEMINI_API_KEY" \
               "yodha-users=$YODHA_USERS" \
               "yodha-auth-secret=$YODHA_AUTH_SECRET" \
+              "yodha-auth-secret-previous=${YODHA_AUTH_SECRET_PREVIOUS:-none}" \
             --output none
 
       # One replica: the rate limiter and login lockout count in memory, so a second replica
@@ -111,6 +125,8 @@ jobs:
       # starts a new revision when the template changes. The run-unique suffix forces a new
       # revision on every run, so re-runs and manual runs of the same commit apply new secrets.
       - name: Deploy to Container App
+        env:
+          YODHA_TOKEN_NOT_BEFORE: ${{ vars.YODHA_TOKEN_NOT_BEFORE }}
         run: |
           az containerapp update \
             --name ${{ secrets.CONTAINER_APP_NAME }} \
@@ -123,6 +139,8 @@ jobs:
               GEMINI_API_KEY=secretref:gemini-api-key \
               YODHA_USERS=secretref:yodha-users \
               YODHA_AUTH_SECRET=secretref:yodha-auth-secret \
+              YODHA_AUTH_SECRET_PREVIOUS=secretref:yodha-auth-secret-previous \
+              "YODHA_TOKEN_NOT_BEFORE=${YODHA_TOKEN_NOT_BEFORE:-0}" \
             --output none
 
       # The update call returns before the new revision is serving. In single-revision mode

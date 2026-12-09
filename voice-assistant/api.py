@@ -608,11 +608,38 @@ class LoginReq(BaseModel):
 @app.post("/auth/login")
 def login(req: LoginReq, request: Request):
     if not auth.login_limiter.allow(auth.client_ip(request)):
-        raise HTTPException(429, "Too many login attempts. Try again in a minute.")
-    if not auth.config.authenticate(req.email, req.password):
+        raise HTTPException(429, "Too many login attempts. Try again in a minute.", headers={"Retry-After": "60"})
+    email = req.email.strip().lower()
+    if auth.account_limiter.is_limited(email):
+        wait = auth.account_limiter.retry_after(email)
+        raise HTTPException(429, "Too many failed sign-ins for this account. Try again later.",
+                            headers={"Retry-After": str(wait)})
+    if not auth.login_slots.acquire(blocking=False):
+        raise HTTPException(503, "Sign-in is busy. Try again in a moment.", headers={"Retry-After": "2"})
+    try:
+        ok = auth.config.authenticate(email, req.password)
+    finally:
+        auth.login_slots.release()
+    if not ok:
+        auth.account_limiter.record(email)
+        if auth.account_limiter.is_limited(email):
+            print(f"auth: account locked after repeated failures (account={auth.email_ref(email)}, "
+                  f"ip={auth.client_ip(request)})", flush=True)
         raise HTTPException(401, "Incorrect email or password.")
-    token, exp = auth.issue_token(req.email.strip().lower(), auth.config.secret, auth.config.ttl)
-    return {"token": token, "expires_at": exp}
+    auth.account_limiter.reset(email)
+    return auth.config.issue(email)
+
+@app.post("/auth/refresh")
+def refresh(claims: dict = Depends(auth.require_session)):
+    """Renews an active session's token. The session keeps its id and start time, so it still
+    ends YODHA_SESSION_MAX after login and a logout still covers every token it was given."""
+    return auth.config.issue(claims["sub"], sid=claims["sid"], auth_time=claims["auth"])
+
+@app.post("/auth/logout")
+def logout(claims: dict = Depends(auth.require_session)):
+    """Signs this session out: its current token and any refreshed from it stop working."""
+    auth.revoked_sessions.revoke(claims["sid"], until=claims["auth"] + auth.config.session_max)
+    return {"ok": True}
 
 @app.get("/healthz")
 def healthz():

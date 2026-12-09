@@ -32,7 +32,9 @@ client = TestClient(api.app)
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch):
     auth.login_limiter._hits.clear()
+    auth.account_limiter._hits.clear()
     auth.api_limiter._hits.clear()
+    auth.revoked_sessions.clear()
     monkeypatch.setattr(api, "telugu_llm", lambda msgs: "సరే, ఇదిగో జవాబు.")
     monkeypatch.setattr(api, "telugu_llm_stream", lambda msgs: iter(["సరే, ఇదిగో జవాబు."]))
     monkeypatch.setattr(api, "do_tts", lambda text: (b"mp3", "audio/mpeg"))
@@ -83,6 +85,8 @@ PROTECTED = [
     ("get", "/speak", None),
     ("get", "/debug", None),
     ("post", "/feedback", {"rating": 5, "call_seconds": 42, "turns": 3}),
+    ("post", "/auth/refresh", None),
+    ("post", "/auth/logout", None),
 ]
 
 

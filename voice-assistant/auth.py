@@ -2,16 +2,30 @@
 
 Standard library only (no new dependencies):
   - Passwords: PBKDF2-SHA256, stored as  pbkdf2_sha256$<iterations>$<salt>$<hash>
-  - Tokens:    HMAC-SHA256-signed  <payload>.<signature>  with an expiry (stateless)
-  - Limits:    in-memory sliding-window rate limiter, per process. The deploy pins the app
+  - Tokens:    HMAC-SHA256-signed  <payload>.<signature>. The payload names the user (sub),
+               the login session (sid), when the session started (auth), when this token was
+               issued (iat) and when it expires (exp).
+  - Sessions:  a token lives YODHA_TOKEN_TTL (1 h) and is renewed by POST /auth/refresh while
+               the user is active, up to YODHA_SESSION_MAX (12 h) after login. POST /auth/logout
+               revokes the whole session, refreshed tokens included.
+  - Limits:    in-memory sliding-window rate limiters, per process. The deploy pins the app
                to one replica (--max-replicas 1), so the limits hold exactly.
 
 Configuration (environment variables, set as Container Apps secrets):
-  YODHA_USERS        comma-separated  email:hash  pairs
-  YODHA_AUTH_SECRET  random string (32+ chars) used to sign tokens
-  YODHA_TOKEN_TTL    token lifetime in seconds (default 43200 = 12 h)
+  YODHA_USERS                 comma-separated  email:hash  pairs
+  YODHA_AUTH_SECRET           random string (32+ chars) used to sign tokens
+  YODHA_AUTH_SECRET_PREVIOUS  optional: the previous signing key, still accepted (never used to
+                              sign) so rotating the key does not sign everyone out at once
+  YODHA_TOKEN_TTL             token lifetime in seconds (default 3600 = 1 h)
+  YODHA_SESSION_MAX           longest session in seconds, refreshes included (default 43200 = 12 h)
+  YODHA_TOKEN_NOT_BEFORE      optional Unix time: every token issued earlier is refused
+                              (emergency "sign everyone out" without rotating the key)
 
 If YODHA_USERS or YODHA_AUTH_SECRET is missing, every login is refused (fail closed).
+
+Revoked sessions are held in memory, so a restart forgets them; their tokens then work again
+until they expire (at most YODHA_TOKEN_TTL) and cannot be refreshed past YODHA_SESSION_MAX.
+Use YODHA_TOKEN_NOT_BEFORE or remove the user when that matters.
 
 Generate a user entry:
   python auth.py hash someone@example.com
@@ -32,6 +46,28 @@ from fastapi import Header, HTTPException, Request
 
 PBKDF2_ITERATIONS = 600_000
 MIN_SIGNING_KEY_CHARS = 32
+MAX_TOKEN_CHARS = 2_048     # real tokens are ~250 chars; anything longer is refused unparsed
+CLOCK_SKEW_S = 60
+
+
+def _env_int(name: str, default: int, minimum: int = 0) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        print(f"auth: {name}={raw!r} is not an integer, using {default}", file=sys.stderr)
+        return default
+    if value < minimum:
+        print(f"auth: {name}={value} is below {minimum}, using {default}", file=sys.stderr)
+        return default
+    return value
+
+
+def email_ref(email: str) -> str:
+    """Short, stable reference to an account for logs, without writing the address itself."""
+    return hashlib.sha256(email.encode()).hexdigest()[:12]
 
 
 def _b64e(raw: bytes) -> str:
@@ -76,51 +112,153 @@ def parse_users(raw: str) -> dict:
 
 
 # ── Tokens ───────────────────────────────────────────────────────────────────
-def issue_token(email: str, secret: str, ttl: int) -> tuple:
-    exp = int(time.time()) + ttl
-    payload = _b64e(json.dumps({"sub": email, "exp": exp}, separators=(",", ":")).encode())
-    sig = _b64e(hmac.new(secret.encode(), payload.encode(), hashlib.sha256).digest())
-    return f"{payload}.{sig}", exp
+def _sign(payload: str, secret: str) -> str:
+    return _b64e(hmac.new(secret.encode(), payload.encode(), hashlib.sha256).digest())
+
+
+def issue_token(email: str, secret: str, ttl: int, sid: str = None, auth_time: int = None,
+                session_max: int = None) -> tuple:
+    """Returns (token, exp). A new login gets a new session id; a refresh passes the session's
+    sid and auth_time on. With session_max, exp never passes auth_time + session_max."""
+    now = int(time.time())
+    auth_time = now if auth_time is None else int(auth_time)
+    exp = now + ttl
+    if session_max is not None:
+        exp = min(exp, auth_time + session_max)
+    claims = {"sub": email, "sid": sid or secrets.token_urlsafe(16), "auth": auth_time, "iat": now, "exp": exp}
+    payload = _b64e(json.dumps(claims, separators=(",", ":")).encode())
+    return f"{payload}.{_sign(payload, secret)}", exp
+
+
+def decode_token(token: str, keys) -> dict:
+    """Claims of a well-formed, correctly signed, unexpired token, else None. `keys` is the
+    signing key or a list of accepted keys (current first)."""
+    if not token or len(token) > MAX_TOKEN_CHARS:
+        return None
+    keys = [keys] if isinstance(keys, str) else [k for k in keys if k]
+    try:
+        payload, sig = token.split(".")
+        if not any(hmac.compare_digest(sig, _sign(payload, k)) for k in keys):
+            return None
+        claims = json.loads(_b64d(payload))
+        if not (isinstance(claims, dict) and isinstance(claims.get("sub"), str) and isinstance(claims.get("sid"), str)
+                and all(type(claims.get(k)) is int for k in ("auth", "iat", "exp"))):
+            return None
+        now = time.time()
+        if claims["exp"] < now or claims["iat"] > now + CLOCK_SKEW_S or claims["auth"] > claims["iat"]:
+            return None
+        return claims
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return None
 
 
 def verify_token(token: str, secret: str):
     """Returns the email for a valid, unexpired token, else None."""
-    try:
-        payload, sig = token.split(".")
-        expected = _b64e(hmac.new(secret.encode(), payload.encode(), hashlib.sha256).digest())
-        if not hmac.compare_digest(sig, expected):
-            return None
-        data = json.loads(_b64d(payload))
-        if int(data["exp"]) < time.time():
-            return None
-        return data["sub"]
-    except (ValueError, KeyError, TypeError):
-        return None
+    claims = decode_token(token, secret)
+    return claims["sub"] if claims else None
+
+
+class RevokedSessions:
+    """Session ids signed out before their natural end, kept until that end (then pruned)."""
+
+    def __init__(self, max_entries: int = 100_000):
+        self.max_entries = max_entries
+        self._until = {}
+        self._lock = threading.Lock()
+
+    def revoke(self, sid: str, until: float):
+        with self._lock:
+            now = time.time()
+            if len(self._until) >= self.max_entries:
+                for k in [k for k, t in self._until.items() if t <= now]:
+                    del self._until[k]
+            if len(self._until) >= self.max_entries:   # still full: drop the soonest to expire
+                del self._until[min(self._until, key=self._until.get)]
+            self._until[sid] = until
+
+    def is_revoked(self, sid: str) -> bool:
+        with self._lock:
+            until = self._until.get(sid)
+            if until is None:
+                return False
+            if until <= time.time():
+                del self._until[sid]
+                return False
+            return True
+
+    def clear(self):
+        with self._lock:
+            self._until.clear()
 
 
 # ── Rate limiting ────────────────────────────────────────────────────────────
 class RateLimiter:
-    """Sliding-window limiter. In-memory, so limits apply per replica."""
+    """Sliding-window limiter. In-memory, so limits apply per replica.
+
+    allow() checks and counts in one step (request limits). For failure-only counting
+    (account lockout) use is_limited() before the attempt and record() after a failure."""
 
     def __init__(self, max_calls: int, window_s: float, max_keys: int = 10_000):
         self.max_calls, self.window_s, self.max_keys = max_calls, window_s, max_keys
         self._hits = collections.defaultdict(collections.deque)
         self._lock = threading.Lock()
 
+    def _prune(self, key, now):
+        q = self._hits.get(key)
+        if q is None:
+            return None
+        while q and q[0] <= now - self.window_s:
+            q.popleft()
+        if not q:
+            del self._hits[key]
+            return None
+        return q
+
+    def _bound_memory(self, now):
+        if len(self._hits) <= self.max_keys:
+            return
+        cutoff = now - self.window_s
+        for k in [k for k, v in self._hits.items() if not v or v[-1] <= cutoff]:
+            del self._hits[k]
+        if len(self._hits) > self.max_keys:   # still over: drop the least recently hit keys
+            excess = len(self._hits) - int(self.max_keys * 0.9)
+            for k in sorted(self._hits, key=lambda k: self._hits[k][-1])[:excess]:
+                del self._hits[k]
+
+    def is_limited(self, key: str) -> bool:
+        with self._lock:
+            q = self._prune(key, time.monotonic())
+            return q is not None and len(q) >= self.max_calls
+
+    def record(self, key: str):
+        now = time.monotonic()
+        with self._lock:
+            self._prune(key, now)
+            self._hits[key].append(now)
+            self._bound_memory(now)
+
     def allow(self, key: str) -> bool:
         now = time.monotonic()
         with self._lock:
-            q = self._hits[key]
-            while q and q[0] <= now - self.window_s:
-                q.popleft()
-            if len(q) >= self.max_calls:
+            q = self._prune(key, now)
+            if q is not None and len(q) >= self.max_calls:
                 return False
-            q.append(now)
-            if len(self._hits) > self.max_keys:  # bound memory: drop keys with no hit inside the window
-                cutoff = now - self.window_s
-                for k in [k for k, v in self._hits.items() if not v or v[-1] <= cutoff]:
-                    del self._hits[k]
+            self._hits[key].append(now)
+            self._bound_memory(now)
             return True
+
+    def retry_after(self, key: str) -> int:
+        """Seconds until the key is under its limit again (0 if it is now)."""
+        now = time.monotonic()
+        with self._lock:
+            q = self._prune(key, now)
+            if q is None or len(q) < self.max_calls:
+                return 0
+            return max(1, int(q[len(q) - self.max_calls] + self.window_s - now) + 1)
+
+    def reset(self, key: str):
+        with self._lock:
+            self._hits.pop(key, None)
 
 
 class BodySizeLimitMiddleware:
@@ -221,16 +359,37 @@ class AuthConfig:
     def __init__(self):
         self.users = parse_users(os.environ.get("YODHA_USERS", ""))
         self.secret = os.environ.get("YODHA_AUTH_SECRET", "")
-        self.ttl = int(os.environ.get("YODHA_TOKEN_TTL", "43200"))
+        self.previous_secret = os.environ.get("YODHA_AUTH_SECRET_PREVIOUS", "")
+        if self.previous_secret.strip().lower() in ("", "none"):   # the deploy stores "none" when unset
+            self.previous_secret = ""
+        self.ttl = _env_int("YODHA_TOKEN_TTL", 3_600, minimum=60)
+        self.session_max = _env_int("YODHA_SESSION_MAX", 43_200, minimum=60)
+        self.not_before = _env_int("YODHA_TOKEN_NOT_BEFORE", 0)
         if len(self.secret) < MIN_SIGNING_KEY_CHARS:
             print(f"auth: YODHA_AUTH_SECRET missing or shorter than {MIN_SIGNING_KEY_CHARS} chars — all logins refused", file=sys.stderr)
             self.secret = ""
+        if self.previous_secret and (len(self.previous_secret) < MIN_SIGNING_KEY_CHARS or self.previous_secret == self.secret):
+            print("auth: YODHA_AUTH_SECRET_PREVIOUS too short or same as the current key — ignored", file=sys.stderr)
+            self.previous_secret = ""
         if not self.users:
             print("auth: YODHA_USERS empty — all logins refused", file=sys.stderr)
 
     @property
     def enabled(self) -> bool:
         return bool(self.users and self.secret)
+
+    @property
+    def verification_keys(self) -> list:
+        """Keys a token may be signed with: the current one, then the previous one."""
+        return [k for k in (self.secret, self.previous_secret) if k] if self.secret else []
+
+    def issue(self, email: str, sid: str = None, auth_time: int = None) -> dict:
+        """Login/refresh response body. refresh_after (half the token's life) tells the
+        client when to renew it."""
+        token, exp = issue_token(email, self.secret, self.ttl, sid=sid, auth_time=auth_time,
+                                 session_max=self.session_max)
+        now = int(time.time())
+        return {"token": token, "expires_at": exp, "refresh_after": now + max(0, exp - now) // 2}
 
     def authenticate(self, email: str, password: str) -> bool:
         stored = self.users.get(email.strip().lower())
@@ -240,20 +399,41 @@ class AuthConfig:
 
 config = AuthConfig()
 login_limiter = RateLimiter(max_calls=5, window_s=60)    # per IP: brute-force protection
+# Per account, failures only: stops a guesser spread over many IPs. Applied to unknown emails
+# exactly as to real ones, so a lockout reveals nothing about which accounts exist.
+account_limiter = RateLimiter(max_calls=_env_int("YODHA_LOGIN_LOCKOUT_FAILURES", 10, minimum=1),
+                              window_s=_env_int("YODHA_LOGIN_LOCKOUT_WINDOW_S", 900, minimum=60),
+                              max_keys=50_000)
+# Each password check costs ~0.3 s of CPU (PBKDF2, 600k rounds). Bounding how many run at once
+# keeps a distributed login flood from starving the rest of the service.
+login_slots = threading.BoundedSemaphore(_env_int("YODHA_LOGIN_CONCURRENCY", 4, minimum=1))
 # Per user: cost protection. One voice turn = 1 conversation call + 1 /tts call per sentence.
-api_limiter = RateLimiter(max_calls=int(os.environ.get("YODHA_RATE_LIMIT_PER_MIN", "120")), window_s=60)
+api_limiter = RateLimiter(max_calls=_env_int("YODHA_RATE_LIMIT_PER_MIN", 120, minimum=1), window_s=60)
+revoked_sessions = RevokedSessions()
+
+_UNAUTHENTICATED = HTTPException(401, "Not authenticated", headers={"WWW-Authenticate": "Bearer"})
+
+
+def require_session(authorization: str = Header(default="")) -> dict:
+    """FastAPI dependency: the claims of a valid session token, after the per-user rate limit.
+    Refused: bad or expired tokens, removed users (so removing a user cuts off the tokens they
+    hold), signed-out sessions, sessions past YODHA_SESSION_MAX, and tokens issued before
+    YODHA_TOKEN_NOT_BEFORE."""
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not config.secret:
+        raise _UNAUTHENTICATED
+    claims = decode_token(token.strip(), config.verification_keys)
+    if (not claims or claims["sub"] not in config.users or claims["iat"] < config.not_before
+            or claims["auth"] + config.session_max < time.time() or revoked_sessions.is_revoked(claims["sid"])):
+        raise _UNAUTHENTICATED
+    if not api_limiter.allow(claims["sub"]):
+        raise HTTPException(429, "Too many requests. Please wait a minute.")
+    return claims
 
 
 def require_user(authorization: str = Header(default="")) -> str:
-    """FastAPI dependency: validates the Bearer token and applies the per-user rate limit.
-    The account must still exist, so removing a user cuts off the tokens they already hold."""
-    scheme, _, token = authorization.partition(" ")
-    email = verify_token(token, config.secret) if scheme.lower() == "bearer" and config.secret else None
-    if not email or email not in config.users:
-        raise HTTPException(401, "Not authenticated", headers={"WWW-Authenticate": "Bearer"})
-    if not api_limiter.allow(email):
-        raise HTTPException(429, "Too many requests. Please wait a minute.")
-    return email
+    """FastAPI dependency: the signed-in user's email (see require_session)."""
+    return require_session(authorization)["sub"]
 
 
 if __name__ == "__main__":

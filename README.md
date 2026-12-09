@@ -115,7 +115,18 @@ Users are invite-only: there is no sign-up. Accounts live in the `YODHA_USERS` G
 3. Generate a token-signing key with `python voice-assistant/auth.py secret` and store it as **`YODHA_AUTH_SECRET`**.
 4. Deploy: merge to `main`, or, if only a secret changed, open **Actions → Build & Deploy to Azure Container Apps → Run workflow** on `main`. Secrets are read when a revision starts, and every deploy starts a new one. The deploy stops before touching the live app if any of `GEMINI_API_KEY`, `YODHA_USERS` or `YODHA_AUTH_SECRET` is missing.
 
-Remove a user by deleting their entry and redeploying; tokens they already hold stop working as soon as the new revision is live. Rotating `YODHA_AUTH_SECRET` signs everyone out. Optional settings: `YODHA_RATE_LIMIT_PER_MIN` (default 120), `YODHA_TOKEN_TTL` (seconds, default 12 h), `LLM_TIMEOUT_S` (per Gemini call, default 30), `ALLOWED_ORIGINS` (only if another site must call the API), `ENABLE_DEBUG=1`.
+Remove a user by deleting their entry and redeploying; tokens they already hold stop working as soon as the new revision is live.
+
+**Sessions.** A sign-in returns a token valid for 1 hour (`YODHA_TOKEN_TTL`). The page renews it in the background while it is in use (`POST /auth/refresh`), up to 12 hours after sign-in (`YODHA_SESSION_MAX`); then the user signs in again. **Sign out** (`POST /auth/logout`) ends the session on the server, so the token and every token renewed from it stop working, also if copied elsewhere. Sign-outs are kept in memory: after a restart, a signed-out token works again until it expires (at most 1 hour) and cannot be renewed past the session limit.
+
+**Sign-in protection.** Per IP: 5 attempts a minute. Per account: 10 failed attempts within 15 minutes lock that email for the rest of the window, from any IP and even with the right password (`YODHA_LOGIN_LOCKOUT_FAILURES`, `YODHA_LOGIN_LOCKOUT_WINDOW_S`). Unknown emails are counted the same way, so a lockout reveals nothing about which accounts exist. A lockout is logged as `auth: account locked` with a short hash of the email, not the address. At most 4 password checks run at once (`YODHA_LOGIN_CONCURRENCY`); beyond that a sign-in gets 503 and is retried by the user.
+
+**Signing everyone out / rotating the key.**
+
+- *Emergency (everyone signs in again):* set the repository variable **`YODHA_TOKEN_NOT_BEFORE`** to the current Unix time (`date +%s`) and run the deploy. Every token issued before then is refused. Changing `YODHA_AUTH_SECRET` alone has the same effect.
+- *Routine rotation (no one is signed out):* move the current key to the secret **`YODHA_AUTH_SECRET_PREVIOUS`**, put a new key (`python voice-assistant/auth.py secret`) in `YODHA_AUTH_SECRET`, and deploy. Tokens signed with the old key keep working and are re-signed with the new one at their next renewal. After `YODHA_SESSION_MAX` (12 h), delete `YODHA_AUTH_SECRET_PREVIOUS` and deploy again.
+
+Optional settings: `YODHA_RATE_LIMIT_PER_MIN` (default 120), `YODHA_TOKEN_TTL` (seconds, default 1 h), `YODHA_SESSION_MAX` (seconds, default 12 h), `LLM_TIMEOUT_S` (per Gemini call, default 30), `ALLOWED_ORIGINS` (only if another site must call the API), `ENABLE_DEBUG=1`.
 
 Run the security tests (Python 3.11, the hash-locked set the image uses): `pip install --require-hashes -r voice-assistant/requirements.txt && pip install pytest httpx && pytest voice-assistant/tests`
 
