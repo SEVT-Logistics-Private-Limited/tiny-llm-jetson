@@ -24,6 +24,28 @@ def test_copy_kb_copies_and_marks_ready(tmp_path):
     assert ready.exists() and not failed.exists() and not (tmp_path / "local" / "kb.tmp").exists()
 
 
+def test_copy_kb_makes_a_read_only_share_writable_for_its_owner(tmp_path):
+    """Production mounts the share with dir_mode=0550, file_mode=0440; ChromaDB must write the copy."""
+    src = tmp_path / "share"
+    (src / "index").mkdir(parents=True)
+    (src / "chroma.sqlite3").write_bytes(b"db")
+    (src / "index" / "data.bin").write_bytes(b"x")
+    for f in (src / "chroma.sqlite3", src / "index" / "data.bin"):
+        os.chmod(f, 0o440)
+    for d in (src / "index", src):
+        os.chmod(d, 0o550)
+    try:
+        dst = tmp_path / "kb"
+        assert start.copy_kb(str(src), str(dst), str(tmp_path / "r"), str(tmp_path / "f"))
+        for path in (dst, dst / "index"):
+            assert os.stat(path).st_mode & 0o777 == 0o750
+        for path in (dst / "chroma.sqlite3", dst / "index" / "data.bin"):
+            assert os.stat(path).st_mode & 0o777 == 0o640
+    finally:
+        for d in (src, src / "index"):
+            os.chmod(d, 0o750)
+
+
 def test_copy_kb_replaces_an_old_copy(tmp_path):
     src, dst = tmp_path / "share", tmp_path / "kb"
     src.mkdir(); (src / "new.txt").write_text("new")

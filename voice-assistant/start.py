@@ -26,6 +26,18 @@ KB_FAILED_FILE = os.environ.get("KB_FAILED_FILE", "/var/lib/yodha/kb.failed")
 SERVER = ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]  # nosec B104
 
 
+def _make_writable(path):
+    """The share is mounted read-only (dirs 0550, files 0440) and copytree keeps those modes.
+    ChromaDB opens its SQLite file read-write and adds journal files, so the local copy must
+    be writable by its owner (the service user), and by nobody else."""
+    os.chmod(path, 0o750)
+    for root, dirs, files in os.walk(path):
+        for name in dirs:
+            os.chmod(os.path.join(root, name), 0o750)
+        for name in files:
+            os.chmod(os.path.join(root, name), 0o640)
+
+
 def copy_kb(src, dst, ready_file, failed_file):
     """Copy src to dst atomically (via dst.tmp) and record the outcome. Returns True on success."""
     for marker in (ready_file, failed_file):
@@ -39,6 +51,7 @@ def copy_kb(src, dst, ready_file, failed_file):
         tmp = dst + ".tmp"
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.copytree(src, tmp)
+        _make_writable(tmp)
         shutil.rmtree(dst, ignore_errors=True)
         os.rename(tmp, dst)
         size = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(dst) for f in fs)
