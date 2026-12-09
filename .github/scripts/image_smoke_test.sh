@@ -18,13 +18,18 @@ user="$(docker inspect --format '{{.Config.User}}' "$IMAGE")"
 [ "$user" = "10001:10001" ] || fail "image USER is '$user', expected 10001:10001"
 
 # 2. A tiny knowledge base, written by the image's own chromadb, then served read-only.
+# The files belong to uid 10001, not to the CI user, so the same container opens them up:
+# readable for the service, removable by the cleanup above.
 mkdir -m 0777 "$WORK/share"
 docker run --rm --network none -v "$WORK/share:/out" "$IMAGE" python -c "
-import chromadb
+import chromadb, os
 c = chromadb.PersistentClient(path='/out')
 c.get_or_create_collection('vehicle_manuals').add(ids=['1'], documents=['engine oil'], embeddings=[[0.1] * 384])
+del c
+for root, dirs, files in os.walk('/out'):
+    for name in dirs + files:
+        os.chmod(os.path.join(root, name), 0o777)
 "
-chmod -R a+rX "$WORK/share"
 
 # 3. Run it hardened. /tmp and /var/lib/yodha are the only writable paths.
 docker run -d --name "$NAME" \
