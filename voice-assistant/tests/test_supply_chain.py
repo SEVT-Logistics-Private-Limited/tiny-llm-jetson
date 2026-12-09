@@ -56,3 +56,22 @@ def test_deploy_pushes_only_immutable_tags():
     text = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
     pushed = re.findall(r"--image\s+(telugu-voice-ai:[^\\\n]*?)\s*\\?$", text, re.M)
     assert pushed == ["telugu-voice-ai:${{ github.sha }}"], pushed
+
+
+def test_every_local_module_the_service_imports_is_in_the_image():
+    """A module missing from the Dockerfile COPY or the .dockerignore allow-list builds fine
+    and then crashes the container at start-up."""
+    app_dir = ROOT / "voice-assistant"
+    local = {p.stem for p in app_dir.glob("*.py")}
+    needed, todo = set(), ["api", "start"]
+    while todo:
+        mod = todo.pop()
+        if mod in needed:
+            continue
+        needed.add(mod)
+        src = (app_dir / f"{mod}.py").read_text()
+        todo += [m for m in re.findall(r"^\s*(?:import|from)\s+(\w+)", src, re.M) if m in local]
+    copied = set(re.findall(r"voice-assistant/(\w+)\.py", DOCKERFILE.read_text()))
+    allowed = set(re.findall(r"^!voice-assistant/(\w+)\.py$", (ROOT / ".dockerignore").read_text(), re.M))
+    assert needed <= copied, f"not copied into the image: {needed - copied}"
+    assert needed <= allowed, f"excluded by .dockerignore: {needed - allowed}"

@@ -15,6 +15,8 @@ sys.path.insert(0, os.path.dirname(HERE))
 import auth  # noqa: E402
 
 EMAIL, PASSWORD = "tester@example.com", "correct horse battery"
+# A WebM (EBML) header followed by padding: passes the server's audio-container check.
+WEBM_B64 = __import__("base64").b64encode(b"\x1a\x45\xdf\xa3" + b"\x00" * 29).decode()
 SECRET = "s" * 40
 os.environ.update({
     "GEMINI_API_KEY": "test-key",
@@ -79,9 +81,9 @@ def test_login_refused_when_auth_not_configured(monkeypatch):
 PROTECTED = [
     ("post", "/tts", {"text": "హలో"}),
     ("post", "/converse_text_stream", {"text": "హలో", "history": []}),
-    ("post", "/converse_stream", {"audio_base64": "AAAA", "history": []}),
-    ("post", "/converse", {"audio_base64": "AAAA", "history": []}),
-    ("post", "/voice", {"audio_base64": "AAAA"}),
+    ("post", "/converse_stream", {"audio_base64": WEBM_B64, "history": []}),
+    ("post", "/converse", {"audio_base64": WEBM_B64, "history": []}),
+    ("post", "/voice", {"audio_base64": WEBM_B64}),
     ("get", "/speak", None),
     ("get", "/debug", None),
     ("post", "/feedback", {"rating": 5, "call_seconds": 42, "turns": 3}),
@@ -177,7 +179,9 @@ def test_oversized_chunked_body_rejected():
 
 
 def test_normal_audio_sized_body_still_accepted():
-    r = client.post("/voice", json={"audio_base64": "A" * 6_000_000}, headers=bearer())
+    big = __import__("base64").b64encode(b"\x1a\x45\xdf\xa3" + b"\x00" * 4_499_996).decode()
+    assert len(big) == 6_000_000
+    r = client.post("/voice", json={"audio_base64": big}, headers=bearer())
     assert r.status_code == 200
 
 

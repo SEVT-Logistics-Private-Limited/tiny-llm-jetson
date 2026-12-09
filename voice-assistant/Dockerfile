@@ -34,7 +34,7 @@ RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTr
  && chmod -R a+rX /opt/hf-cache
 
 # App code
-COPY voice-assistant/api.py voice-assistant/auth.py voice-assistant/start.py voice-assistant/vehicles.py ./
+COPY voice-assistant/api.py voice-assistant/auth.py voice-assistant/observability.py voice-assistant/start.py voice-assistant/vehicles.py ./
 
 # HTML served at /assistant — path hardcoded in api.py
 COPY voice-assistant/telugu_assistant.html /home/azureuser/telugu_assistant.html

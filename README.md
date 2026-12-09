@@ -5,7 +5,6 @@
 **From-scratch transformer research and a production Telugu voice assistant, built by Yodha AI.**
 
 [![Live Demo](https://img.shields.io/badge/Live-Demo-0A66C2?style=for-the-badge)](https://telugu-voice-app.gentletree-f4002f64.southindia.azurecontainerapps.io/assistant)
-[![API Docs](https://img.shields.io/badge/API-OpenAPI-2E7D32?style=for-the-badge)](https://telugu-voice-app.gentletree-f4002f64.southindia.azurecontainerapps.io/docs)
 [![Models](https://img.shields.io/badge/Models-Hugging%20Face-F9A825?style=for-the-badge)](https://huggingface.co/RishikUttejSasanala)
 
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)
@@ -85,9 +84,9 @@ flowchart LR
 |---|---|---|
 | POST | `/auth/login` | Email + password → signed token (rate-limited per IP) |
 | GET | `/healthz` | Liveness probe (public) |
-| GET | `/` | Service status: version, IST time, knowledge-base state (public) |
+| GET | `/` | Service status: version and knowledge-base state (public) |
 | GET | `/assistant` | Voice assistant web UI |
-| GET | `/docs` | OpenAPI documentation |
+| GET | `/docs` | OpenAPI documentation (only with `ENABLE_API_DOCS=1`, for local development; off in production) |
 | GET | `/debug` | Diagnostics for LLM, TTS and knowledge base (off unless `ENABLE_DEBUG=1`) |
 | GET | `/speak` | TTS smoke test |
 | POST | `/tts` | Text → Telugu audio |
@@ -95,7 +94,7 @@ flowchart LR
 | POST | `/converse_stream` | `/converse` as Server-Sent Events |
 | POST | `/converse_text_stream` | Text + history → SSE (used by the web UI) |
 | POST | `/voice` | Single-turn audio in → audio out |
-| POST | `/feedback` | Post-call star rating, logged as a `FEEDBACK {json}` line |
+| POST | `/feedback` | Post-call star rating, logged as a `FEEDBACK {json}` line (the account as `user_ref`, a hash of the email; `python -c "import auth; print(auth.email_ref('someone@company.com'))"` in `voice-assistant/` gives a user's ref) |
 
 **Tuning the manual search.** The Telugu question is searched directly; only on a miss is it translated to English and searched again (one extra LLM call). Every search logs a `rag: {...}` line with both distances, and every turn logs a `timing: {...}` line. Settings: `RAG_DISTANCE_THRESHOLD` (default 0.35), `RAG_SKIP_TRANSLATE_ABOVE` (unset by default; set it from the logs to skip the translation for clearly unrelated questions), `TRANSLATE_MODELS`, `LLM_MODELS`, `RAG_TOP_K` (default 3: every section within the threshold, best first, up to `RAG_CONTEXT_CHARS`, default 2,400 characters). When a question names a vehicle (in Latin letters or Telugu script: "Dominar", "డొమినర్"), only that vehicle's manuals are searched, with `RAG_VEHICLE_DISTANCE_THRESHOLD` (default 0.45), so an answer never comes from another vehicle's manual.
 
@@ -126,7 +125,11 @@ Remove a user by deleting their entry and redeploying; tokens they already hold 
 - *Emergency (everyone signs in again):* set the repository variable **`YODHA_TOKEN_NOT_BEFORE`** to the current Unix time (`date +%s`) and run the deploy. Every token issued before then is refused. Changing `YODHA_AUTH_SECRET` alone has the same effect.
 - *Routine rotation (no one is signed out):* move the current key to the secret **`YODHA_AUTH_SECRET_PREVIOUS`**, put a new key (`python voice-assistant/auth.py secret`) in `YODHA_AUTH_SECRET`, and deploy. Tokens signed with the old key keep working and are re-signed with the new one at their next renewal. After `YODHA_SESSION_MAX` (12 h), delete `YODHA_AUTH_SECRET_PREVIOUS` and deploy again.
 
-Optional settings: `YODHA_RATE_LIMIT_PER_MIN` (default 120), `YODHA_TOKEN_TTL` (seconds, default 1 h), `YODHA_SESSION_MAX` (seconds, default 12 h), `LLM_TIMEOUT_S` (per Gemini call, default 30), `ALLOWED_ORIGINS` (only if another site must call the API), `ENABLE_DEBUG=1`.
+**Limits on conversation turns** (`/converse`, `/converse_stream`, `/converse_text_stream`, `/voice`). Each user may take `YODHA_DAILY_TURNS` turns in any 24 hours (default 500); past that they get 429 and the page says so instead of retrying. At most `YODHA_MAX_CONCURRENT_TURNS` turns run at once across all users (default 12): each holds a worker thread for as long as Gemini takes, and the cap keeps threads free for sign-in, speech and the health probe. Beyond it a turn gets 503 (or a `busy` event on the streams) and the page retries after 5 s. Requests rejected as invalid do not count. Counts are in memory and restart with the service.
+
+**Logs and request IDs.** Every response carries an `X-Request-ID`; error lines in the logs name it (`ERROR in /tts (request_id=…, …)`), so a user's report can be matched to the log. Error lines carry the exception type and a one-line message with API keys, tokens and email addresses removed, plus the stack frames; transcripts and answers are never logged. Rejected input (422) is not echoed back in the response.
+
+Optional settings: `YODHA_RATE_LIMIT_PER_MIN` (default 120), `YODHA_TOKEN_TTL` (seconds, default 1 h), `YODHA_SESSION_MAX` (seconds, default 12 h), `LLM_TIMEOUT_S` (per Gemini call, default 30), `ALLOWED_ORIGINS` (only if another site must call the API), `ENABLE_DEBUG=1`, `ENABLE_API_DOCS=1` (serves `/docs`; development only).
 
 Run the security tests (Python 3.11, the hash-locked set the image uses): `pip install --require-hashes -r voice-assistant/requirements.txt && pip install pytest httpx && pytest voice-assistant/tests`
 

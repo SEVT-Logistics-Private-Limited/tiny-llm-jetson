@@ -90,15 +90,23 @@ def test_truncation_cuts_at_sentence_boundary():
 
 
 # ── Audio type ───────────────────────────────────────────────────────────────
-@pytest.mark.parametrize("given,expected", [
-    ("audio/webm;codecs=opus", "audio/webm"), ("audio/mp4", "audio/mp4"), ("AUDIO/OGG", "audio/ogg")])
-def test_audio_mime_normalised(given, expected):
-    assert api.AudioReq(audio_base64="AAAA", mime_type=given).mime_type == expected
+def _b64(data):
+    import base64
+    return base64.b64encode(data).decode()
+
+
+WEBM, MP4, OGG = b"\x1a\x45\xdf\xa3" + b"\0" * 28, b"\0\0\0\x20ftypM4A " + b"\0" * 20, b"OggS" + b"\0" * 28
+
+
+@pytest.mark.parametrize("given,data,expected", [
+    ("audio/webm;codecs=opus", WEBM, "audio/webm"), ("audio/mp4", MP4, "audio/mp4"), ("AUDIO/OGG", OGG, "audio/ogg")])
+def test_audio_mime_normalised(given, data, expected):
+    assert api.AudioReq(audio_base64=_b64(data), mime_type=given).mime_type == expected
 
 
 def test_audio_mime_rejects_unknown():
     with pytest.raises(Exception):
-        api.AudioReq(audio_base64="AAAA", mime_type="text/html")
+        api.AudioReq(audio_base64=_b64(WEBM), mime_type="text/html")
 
 
 def test_stt_receives_recording_mime(monkeypatch):
