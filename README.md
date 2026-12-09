@@ -100,7 +100,7 @@ flowchart LR
 
 All endpoints except `/healthz`, `/`, `/assistant` and `/auth/login` require `Authorization: Bearer <token>`.
 
-> The knowledge base is a ChromaDB volume (an Azure Files share) mounted at `/mnt/vehicledata`; the database is its `vehicle_manuals_db/` folder (built with ChromaDB 1.x, so the service uses `chromadb` 1.5). At start, `start.py` copies it to local disk as root, hands the copy to the service's user, and starts the web service as that unprivileged user (uid 10001); the service loads the copy in the background. If the share is missing or empty, the service keeps answering, `GET /` reports `"kb": "disabled"`, the logs say why (`kb:` lines), and the deploy workflow fails its final check.
+> The knowledge base is a ChromaDB volume (an Azure Files share) mounted at `/mnt/vehicledata`; the database is its `vehicle_manuals_db/` folder (built with ChromaDB 1.x, so the service uses `chromadb` 1.5). Nothing in the container runs as root: the image's user is uid 10001, and the deploy workflow mounts the share with that owner and read-only modes (`uid=10001,gid=10001,dir_mode=0550,file_mode=0440`, set once, automatically). At start, `start.py` copies the share to local disk in the background and starts the web service, which loads the copy when it is ready. If the share is missing or empty, the service keeps answering, `GET /` reports `"kb": "disabled"`, the logs say why (`kb:` lines), and the deploy workflow fails its final check.
 
 </details>
 

@@ -19,3 +19,15 @@ def test_every_copied_path_is_allowed_by_dockerignore():
         assert os.path.exists(os.path.join(ROOT, src)), f"{src} does not exist"
         assert any(src == a or src.startswith(a.rstrip("/") + "/") or fnmatch.fnmatch(src, a) for a in allowed), \
             f"{src} is copied by the Dockerfile but excluded by .dockerignore"
+
+
+def test_image_runs_as_non_root_and_ci_enforces_the_hardened_runtime():
+    dockerfile = open(os.path.join(ROOT, "voice-assistant", "Dockerfile")).read()
+    users = re.findall(r"^USER\s+(\S+)", dockerfile, re.M)
+    assert users and users[-1] == "10001:10001"                    # the last USER wins
+    assert dockerfile.rstrip().splitlines()[-1].startswith("CMD")   # and nothing after it re-roots
+    scan = open(os.path.join(ROOT, ".github", "workflows", "image-scan.yml")).read()
+    assert ".github/scripts/image_smoke_test.sh" in scan
+    smoke = open(os.path.join(ROOT, ".github", "scripts", "image_smoke_test.sh")).read()
+    for flag in ("--read-only", "--cap-drop ALL", "no-new-privileges", "--network none", "--user 0"):
+        assert flag in smoke, flag

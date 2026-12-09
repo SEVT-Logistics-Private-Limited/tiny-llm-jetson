@@ -118,6 +118,31 @@ jobs:
               "yodha-auth-secret-previous=${YODHA_AUTH_SECRET_PREVIOUS:-none}" \
             --output none
 
+      # The image runs as uid 10001 and never as root, so the manuals share must be mounted
+      # with that owner (read-only modes). One-time: once the options are set, this does nothing.
+      # Runs before the image update, so a failure here leaves the live revision untouched.
+      - name: Mount the manuals share for the service user
+        env:
+          APP: ${{ secrets.CONTAINER_APP_NAME }}
+          RG: ${{ secrets.RESOURCE_GROUP }}
+        run: |
+          az containerapp show --name "$APP" --resource-group "$RG" --output json > app.json
+          python3 .github/scripts/aca_share_mount.py "gh${{ github.run_id }}-${{ github.run_attempt }}-mnt" < app.json > patch.json
+          if [ ! -s patch.json ]; then echo "Share mount options already set."; exit 0; fi
+          id="$(python3 -c 'import json,sys; print(json.load(open("app.json"))["id"])')"
+          echo "Setting Azure Files mount options: uid/gid 10001, read-only modes"
+          az rest --method patch --url "https://management.azure.com${id}?api-version=2024-03-01" \
+            --body @patch.json --output none
+          for i in $(seq 1 60); do
+            state="$(az containerapp show --name "$APP" --resource-group "$RG" --query properties.provisioningState --output tsv)"
+            case "$state" in
+              Succeeded) echo "Mount options applied."; exit 0;;
+              Failed|Canceled) echo "::error::Setting the share mount options ended in state $state"; exit 1;;
+            esac
+            sleep 5
+          done
+          echo "::error::Setting the share mount options did not finish within 5 minutes"; exit 1
+
       # One replica: the rate limiter and login lockout count in memory, so a second replica
       # would double every limit. One replica (uvicorn's thread pool) carries this invite-only
       # service; to scale out, move the counts to a shared store first.
