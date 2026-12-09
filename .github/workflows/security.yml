@@ -130,4 +130,6 @@ jobs:
             range="$PUSH_BEFORE..$SHA"
           fi
           echo "Scanning: ${range:-full history}"
-          /tmp/gitleaks git . --redact --no-banner --exit-code 1 ${range:+--log-opts="$range"}
+          # --verbose names each finding's rule, file, line and commit (the value stays redacted).
+          # Accepted test placeholders are allowlisted, value by value, in .gitleaks.toml.
+          /tmp/gitleaks git . --redact --verbose --no-banner --exit-code 1 ${range:+--log-opts="$range"}

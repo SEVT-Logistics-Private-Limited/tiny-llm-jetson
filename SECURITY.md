@@ -17,7 +17,7 @@ Do not open a public issue. Report it privately through GitHub's
 | Azure OIDC login | `deploy.yml` | No long-lived Azure secret stored in GitHub (see below) |
 | Dependency audit (pip-audit) | `security.yml` | Shipping a dependency with a known vulnerability |
 | Static analysis (bandit) | `security.yml` | Medium/high-severity insecure patterns in the deployed service |
-| Secret scan (gitleaks) | `security.yml` | Committing API keys, tokens or passwords |
+| Secret scan (gitleaks) | `security.yml`, `.gitleaks.toml` | Committing API keys, tokens or passwords (the only exceptions are fake test values, listed one by one in `.gitleaks.toml`) |
 | Image scan (Trivy) | `image-scan.yml` | Fixable HIGH/CRITICAL CVEs in the image's OS or Python packages |
 | Dependabot | `.github/dependabot.yml` | Pins going stale: weekly update PRs for actions, Python packages and the base image |
 

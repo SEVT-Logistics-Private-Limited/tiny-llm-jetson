@@ -1,0 +1,20 @@
+# Secret-scan configuration (.github/workflows/security.yml). Keeps every default gitleaks
+# rule and allows only the exact fake values below. Each is a made-up placeholder used by a
+# test that checks secrets are scrubbed from logs, so the test needs secret-shaped input.
+# Never add a real value here, and never allowlist by path: a whole test folder would hide
+# real secrets committed there.
+title = "tiny-llm-jetson gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Fake secrets in voice-assistant/tests/test_api_surface.py (log-scrubbing tests)"
+regexes = [
+    '''^AIzaSyA1234567890abcdefghijklmnopqrstu$''',
+    '''^AIzaSyB0123456789abcdefghijklmnopqrstuv$''',
+    '''^sekrit-value$''',
+    '''^eyJhbGciOi\.payload\.sig$''',
+    '''^abc\.def\.ghi$''',
+    '''^hunter2$''',
+]
