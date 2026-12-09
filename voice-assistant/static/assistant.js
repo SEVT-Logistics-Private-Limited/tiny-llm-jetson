@@ -3,9 +3,11 @@ const N_BARS = 9;
 const HAS_STT = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
 
 // ── Auth ──
-// The server checks the password and returns a signed, expiring token.
+// The server checks the password and returns a signed, short-lived token (1 h) plus the time
+// after which to renew it. While the user is active, the token is renewed in the background
+// (POST /auth/refresh), up to the server's session limit (12 h after sign-in).
 // Every API call sends it; a 401 sends the user back to the login screen.
-const TOKEN_KEY = 'yodha_token', TOKEN_EXP_KEY = 'yodha_token_exp';
+const TOKEN_KEY = 'yodha_token', TOKEN_EXP_KEY = 'yodha_token_exp', TOKEN_REFRESH_KEY = 'yodha_token_refresh';
 
 function getToken() {
   try {
@@ -16,8 +18,42 @@ function getToken() {
   return null;
 }
 
+function saveSession(d) {
+  try {
+    localStorage.setItem(TOKEN_KEY, d.token);
+    localStorage.setItem(TOKEN_EXP_KEY, String(d.expires_at));
+    localStorage.setItem(TOKEN_REFRESH_KEY, String(d.refresh_after || 0));
+  } catch(e) {}
+}
+
 function clearToken() {
-  try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(TOKEN_EXP_KEY); localStorage.removeItem('yodha_auth'); } catch(e) {}
+  try {
+    for (const k of [TOKEN_KEY, TOKEN_EXP_KEY, TOKEN_REFRESH_KEY, 'yodha_auth']) localStorage.removeItem(k);
+  } catch(e) {}
+}
+
+// Renews the token once it is past its refresh time. Concurrent callers share one request.
+// A 401 means the session ended (signed out elsewhere, past its limit, user removed).
+// Any other failure keeps the current token, which is still valid until it expires.
+let refreshing = null;
+function maybeRefresh() {
+  const t = getToken();
+  let due = 0;
+  try { due = +localStorage.getItem(TOKEN_REFRESH_KEY); } catch(e) {}
+  if (!t || !due || due * 1000 > Date.now()) return Promise.resolve();
+  if (!refreshing) {
+    refreshing = (async () => {
+      try {
+        const r = await fetch(`${API}/auth/refresh`, {
+          method: 'POST', headers: { 'Authorization': `Bearer ${t}` }, signal: AbortSignal.timeout(10000)
+        });
+        if (r.ok) saveSession(await r.json());
+        else if (r.status === 401) logout('Your session has ended. Please sign in again.');
+      } catch(e) {
+      } finally { refreshing = null; }
+    })();
+  }
+  return refreshing;
 }
 
 function logout(message) {
@@ -28,6 +64,7 @@ function logout(message) {
 }
 
 async function apiFetch(path, opts = {}) {
+  await maybeRefresh();
   const headers = { ...(opts.headers || {}) };
   const t = getToken();
   if (t) headers['Authorization'] = `Bearer ${t}`;
@@ -55,13 +92,15 @@ async function doLogin() {
       body: JSON.stringify({ email, password: pass }), signal: AbortSignal.timeout(15000)
     });
     if (r.ok) {
-      const d = await r.json();
-      try { localStorage.setItem(TOKEN_KEY, d.token); localStorage.setItem(TOKEN_EXP_KEY, String(d.expires_at)); } catch(e) {}
+      saveSession(await r.json());
       document.getElementById('loginPassword').value = '';
       showScreen('home');
       warmup();
-    } else if (r.status === 429) {
-      err.textContent = 'Too many attempts. Please wait a minute.';
+    } else if (r.status === 429 || r.status === 503) {
+      let detail = '';
+      try { detail = (await r.json()).detail; } catch(e) {}
+      err.textContent = (typeof detail === 'string' && detail) ||
+        (r.status === 429 ? 'Too many attempts. Please wait and try again.' : 'Sign-in is busy. Try again in a moment.');
     } else {
       err.textContent = 'Incorrect email or password.';
       document.getElementById('loginPassword').value = '';
@@ -75,6 +114,19 @@ async function doLogin() {
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && document.getElementById('login').classList.contains('active')) doLogin();
 });
+
+// Signs this session out on the server too, so the token stops working everywhere it was
+// copied. Best effort: the local sign-out happens even if the server cannot be reached.
+async function signOut() {
+  const t = getToken();
+  logout('');
+  if (!t) return;
+  try {
+    await fetch(`${API}/auth/logout`, {
+      method: 'POST', headers: { 'Authorization': `Bearer ${t}` }, signal: AbortSignal.timeout(5000)
+    });
+  } catch(e) {}
+}
 
 // ── Init ──
 (function init() {
@@ -667,7 +719,7 @@ function speakWithBrowser(text) {
 // ── Buttons ──
 // The page has no inline handlers (the Content-Security-Policy forbids inline code): each
 // clickable element names its function in data-action, and one listener dispatches.
-const ACTIONS = { doLogin, startCall, testSound, interruptAI, toggleMute, endCall, startNewCall };
+const ACTIONS = { doLogin, signOut, startCall, testSound, interruptAI, toggleMute, endCall, startNewCall };
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-action]');
   const action = el && ACTIONS[el.dataset.action];
