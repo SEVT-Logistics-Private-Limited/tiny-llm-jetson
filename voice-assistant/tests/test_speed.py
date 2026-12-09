@@ -42,7 +42,7 @@ def test_split_emits_first_sentence_before_stream_ends():
 def test_stream_event_order_and_content(monkeypatch):
     monkeypatch.setattr(api, "telugu_llm_stream", lambda msgs: iter(
         ["**ఇంజిన్ ఆయిల్** సామర్థ్యం 3.5 లీటర్లు ఉంటుంది. ", "ప్రతి నెలా ఆయిల్ స్థాయిని తప్పకుండా చూడండి.\nGrade: SAE 5W-30"]))
-    ev = events(api._conversation_events(lambda: "ఆయిల్ ఎంత?", [], "/t"))
+    ev = events(api._conversation_events(lambda: "ఆయిల్ ఎంత?", [], "/t", {"sub": "t@example.com", "sid": "s1"}))
     assert [e["type"] for e in ev] == ["transcript", "chunk", "chunk", "chunk", "response", "done"]
     assert "**" not in ev[1]["text"] and "3.5" in ev[1]["text"]
     assert ev[4]["text"].count("\n") == 1 and "SAE 5W-30" in ev[4]["text"]
@@ -51,20 +51,20 @@ def test_stream_event_order_and_content(monkeypatch):
 
 def test_stream_instant_reply_skips_llm(monkeypatch):
     monkeypatch.setattr(api, "telugu_llm_stream", lambda msgs: pytest.fail("LLM must not be called"))
-    ev = events(api._conversation_events(lambda: "హలో", [], "/t"))
+    ev = events(api._conversation_events(lambda: "హలో", [], "/t", {"sub": "t@example.com", "sid": "s1"}))
     assert [e["type"] for e in ev] == ["transcript", "chunk", "response", "done"]
 
 
 @pytest.mark.parametrize("stream", [lambda msgs: iter([]), lambda msgs: (_ for _ in ()).throw(RuntimeError("boom"))])
 def test_stream_falls_back_to_apology_when_llm_gives_nothing(monkeypatch, stream):
     monkeypatch.setattr(api, "telugu_llm_stream", stream)
-    ev = events(api._conversation_events(lambda: "ఏదైనా చెప్పు", [], "/t"))
+    ev = events(api._conversation_events(lambda: "ఏదైనా చెప్పు", [], "/t", {"sub": "t@example.com", "sid": "s1"}))
     assert [e["type"] for e in ev] == ["transcript", "chunk", "response", "done"]
     assert ev[1]["text"] == ev[2]["text"] == api.LLM_FALLBACK_TEXT
 
 
 def test_stream_empty_transcript_is_an_error():
-    assert events(api._conversation_events(lambda: "  ", [], "/t")) == [{"type": "error", "msg": "Empty transcript"}]
+    assert events(api._conversation_events(lambda: "  ", [], "/t", {"sub": "t@example.com", "sid": "s1"})) == [{"type": "error", "msg": "Empty transcript"}]
 
 
 class FakeModels:

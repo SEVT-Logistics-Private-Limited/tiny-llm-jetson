@@ -149,7 +149,10 @@ def test_history_role_must_be_user_or_assistant():
 
 def test_history_echo_is_bounded():
     history = [{"role": r, "content": "x"} for r in ("user", "assistant") * 10]  # 20 = max allowed
-    r = client.post("/converse_text_stream", json={"text": "ఏమిటి విశేషాలు", "history": history}, headers=bearer())
+    h = bearer()
+    sig = auth.sign_history(history, auth.decode_token(h["Authorization"][7:], SECRET))
+    r = client.post("/converse_text_stream", json={"text": "ఏమిటి విశేషాలు", "history": history, "history_sig": sig},
+                    headers=h)
     done = [line for line in r.text.splitlines() if '"done"' in line][0]
     import json
     assert len(json.loads(done[len("data: "):])["history"]) == api.HISTORY_TURNS

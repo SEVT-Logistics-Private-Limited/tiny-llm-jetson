@@ -232,7 +232,7 @@ def test_slot_is_returned_when_the_turn_fails(monkeypatch):
 
 
 def test_slot_is_returned_when_the_client_leaves_mid_stream():
-    gen = api._conversation_events(lambda: "ఇంజిన్ ఆయిల్ ఎంత?", [], "test")
+    gen = api._conversation_events(lambda: "ఇంజిన్ ఆయిల్ ఎంత?", [], "test", {"sub": "t@example.com", "sid": "s1"})
     next(gen)                                   # streaming started: slot held
     assert _free_slots() == api.MAX_CONCURRENT_TURNS - 1
     gen.close()                                 # what the server does when the client disconnects
@@ -240,5 +240,5 @@ def test_slot_is_returned_when_the_client_leaves_mid_stream():
 
 
 def test_a_stream_that_never_starts_holds_no_slot():
-    api._conversation_events(lambda: "హలో", [], "test")   # created, never iterated
+    api._conversation_events(lambda: "హలో", [], "test", {"sub": "t@example.com", "sid": "s1"})   # created, never iterated
     assert _free_slots() == api.MAX_CONCURRENT_TURNS

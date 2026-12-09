@@ -191,6 +191,36 @@ class RevokedSessions:
             self._until.clear()
 
 
+# ── Conversation history signatures ─────────────────────────────────────────
+# The client keeps the conversation and sends it back each turn. Signing what the server
+# returns stops a client from forging the assistant's earlier replies (a prompt-injection
+# lever) or replaying another session's history. Bound to the user and session; the key is
+# derived from the token signing key with a separate label, so the two never collide.
+_HISTORY_LABEL = b"yodha-history-v1"
+
+
+def _history_payload(history, claims) -> bytes:
+    turns = [[m["role"], m["content"]] if isinstance(m, dict) else [m.role, m.content] for m in history]
+    return json.dumps({"sub": claims["sub"], "sid": claims["sid"], "h": turns},
+                      ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _history_mac(key: str, payload: bytes) -> str:
+    derived = hmac.new(key.encode(), _HISTORY_LABEL, hashlib.sha256).digest()
+    return _b64e(hmac.new(derived, payload, hashlib.sha256).digest())
+
+
+def sign_history(history, claims) -> str:
+    return _history_mac(config.secret, _history_payload(history, claims))
+
+
+def verify_history(history, sig, claims) -> bool:
+    if not sig or not isinstance(sig, str) or len(sig) > 128:
+        return False
+    payload = _history_payload(history, claims)
+    return any(hmac.compare_digest(sig, _history_mac(k, payload)) for k in config.verification_keys)
+
+
 # ── Rate limiting ────────────────────────────────────────────────────────────
 class RateLimiter:
     """Sliding-window limiter. In-memory, so limits apply per replica.
