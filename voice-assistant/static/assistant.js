@@ -199,7 +199,9 @@ function unlockAudio() {
 
 // ── State ──
 let muted = false, userStopped = false;
-let history = [];
+// The conversation so far, as the server last returned it, and the server's signature over it.
+// Both are sent back each turn; the server ignores a history it did not sign for this session.
+let history = [], historySig = null;
 let recognition = null;
 let rec = null, chunks = [];
 let audioCtx = null, analyser = null;
@@ -253,7 +255,7 @@ async function testSound() {
 
 // ── Call lifecycle ──
 function startCall() {
-  userStopped = false; history = [];
+  userStopped = false; history = []; historySig = null;
   document.getElementById('convWrap').innerHTML = '';
   unlockAudio();
   showScreen('call');
@@ -300,7 +302,7 @@ function endCall() {
   if (rec?.state === 'recording') rec.stop();
   cleanupMonitor();
   cancelAnimationFrame(waveRAF);
-  history = [];
+  history = []; historySig = null;
   setState('idle');
   resetRating();
   showScreen('postcall');
@@ -467,7 +469,7 @@ async function processText(text) {
     const resp = await apiFetch(`/converse_text_stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, history }),
+      body: JSON.stringify({ text, history, history_sig: historySig }),
       signal: AbortSignal.timeout(45000)
     });
     if (!resp.ok) return turnRejected(resp, myTurn);
@@ -561,7 +563,7 @@ async function processAudio() {
     const resp = await apiFetch(`/converse_stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ audio_base64: b64, mime_type: mimeType.split(';')[0], history }),
+      body: JSON.stringify({ audio_base64: b64, mime_type: mimeType.split(';')[0], history, history_sig: historySig }),
       signal: AbortSignal.timeout(45000)
     });
     if (!resp.ok) return turnRejected(resp, myTurn);
@@ -645,7 +647,7 @@ async function handleSSE(ev, textMode, sseState) {
       if (!sseState.chunked) enqueueSpeech(sseState, ev.text);
       break;
     case 'done':
-      if (ev.history && sseState.seq === reqSeq) history = ev.history;
+      if (ev.history && sseState.seq === reqSeq) { history = ev.history; historySig = ev.history_sig || null; }
       await sseState.player;
       if (sseState.turn !== turnId) break;  // interruptAI already switched to listening
       setState('idle');
