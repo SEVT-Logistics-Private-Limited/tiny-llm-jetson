@@ -11,9 +11,13 @@ WORK="$(mktemp -d)"
 NAME="yodha-smoke-$$"
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
-  # The fixture is owned by uid 10001 with read-only modes: reopen it from a container first.
-  [ -d "$WORK/share" ] && docker run --rm --network none -v "$WORK/share:/out" "$IMAGE" chmod -R 0777 /out >/dev/null 2>&1
-  rm -rf "$WORK"
+  # The fixture's contents belong to uid 10001 with read-only modes (the folder itself is
+  # ours): reopen them from a container first. Cleanup never changes the test's result.
+  if [ -d "$WORK/share" ]; then
+    docker run --rm --network none -v "$WORK/share:/out" "$IMAGE" \
+      find /out -mindepth 1 -exec chmod 0777 {} + >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK" || echo "::warning::could not remove $WORK"
 }
 trap cleanup EXIT
 fail() {
