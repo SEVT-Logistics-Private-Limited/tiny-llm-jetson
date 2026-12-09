@@ -1,6 +1,6 @@
 # Pinned by digest: the tag alone can be re-pointed to a different image. Dependabot (docker
 # ecosystem) proposes digest updates, which also bring Debian security patches.
-FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # Debian security updates published since the base image was built (official images are
 # rebuilt only periodically; e.g. openssl and zstd fixes). The digest pins what we start
