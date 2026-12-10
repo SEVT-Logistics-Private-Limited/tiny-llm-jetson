@@ -134,7 +134,17 @@ az ad app federated-credential create --id <clientId> --parameters '{
 
 Never add a client secret back to get unblocked; it would be a long-lived credential again.
 
-Least privilege: the principal needs only `AcrPush` on the registry and `Contributor` on the
-container app (or its resource group). Check with
-`az role assignment list --assignee <clientId> --all -o table` and remove anything broader,
-such as subscription-wide `Contributor`.
+Least privilege: the principal holds exactly these roles, each on a single resource and
+none on the resource group or subscription:
+
+| Role | Scope | Why |
+|---|---|---|
+| `Contributor` | the container app | update the app, its secrets and revisions |
+| `Container Apps Environment Joiner` (custom) | the Container Apps environment | `Microsoft.App/managedEnvironments/join/action`, `managedEnvironments/read`, `managedEnvironments/storages/read`; an app update must re-link to its environment |
+| `AcrPush` | the container registry | push the built image |
+| `Container Registry Tasks Contributor` | the container registry | run `az acr build` |
+
+The custom role is only assigned on the environment; it grants nothing elsewhere. If a deploy
+fails with `AuthorizationFailed` or `LinkedAuthorizationFailed`, add the single action the
+error names to the narrowest role above; do not grant resource-group `Contributor`. Check with
+`az role assignment list --assignee <clientId> --all -o table` and remove anything broader.
