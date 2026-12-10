@@ -96,3 +96,11 @@ def test_branch_ruleset_requires_checks_that_exist_and_always_run():
             continue                               # not run on every pull request
         always_run |= {job.get("name", key) for key, job in wf["jobs"].items()}
     assert required and required <= always_run, required - always_run
+
+
+def test_deploy_logs_in_with_oidc_only():
+    """No long-lived Azure credential may come back into the deploy workflow."""
+    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
+    assert "AZURE_CREDENTIALS" not in deploy and "creds:" not in deploy
+    assert "client-id: ${{ secrets.AZURE_CLIENT_ID }}" in deploy
+    assert "id-token: write" in deploy

@@ -106,35 +106,33 @@ New checkpoints should be saved as safetensors where the format allows it. The e
 `.pt` checkpoints hold only tensors, dicts, numbers and strings, so `weights_only=True` loads
 them (the compression test suites check resume and export/reload under it).
 
-## Deploy credentials: switching to Azure OIDC
+## Deploy credentials: Azure OIDC
 
-`deploy.yml` logs in to Azure with OpenID Connect when the `AZURE_CLIENT_ID` secret exists:
-GitHub issues a short-lived token per run, which Azure accepts only for this repository's
-`main` branch. Until then it falls back to the long-lived `AZURE_CREDENTIALS` secret and
-prints a warning on every deploy.
+`deploy.yml` logs in to Azure with OpenID Connect. No Azure password is stored in GitHub.
+GitHub issues a token per run, Azure exchanges it for one that expires within the hour, and
+Azure accepts it only for this repository's `main` branch.
 
-One-time setup (reuses the service principal behind `AZURE_CREDENTIALS`, so its role
-assignments stay as they are):
+- Azure side: app registration `github-deploy` has a federated credential named
+  `github-tiny-llm-jetson-main`, with subject
+  `repo:SEVT-Logistics-Private-Limited/tiny-llm-jetson:ref:refs/heads/main`. It has no client secret.
+- GitHub side: secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` (IDs, not
+  credentials). The deploy job has `permissions: id-token: write`.
 
-1. Find the app's IDs (`clientId`, `tenantId`, `subscriptionId` are in the current
-   `AZURE_CREDENTIALS` JSON).
-2. Add a federated credential to that app registration:
+If the login fails with `AADSTS70021` (no matching federated identity), the subject no longer
+matches. This happens if the repository or branch is renamed, the repository is transferred,
+or the deploy job starts using a GitHub environment (the subject then becomes
+`repo:<owner>/<repo>:environment:<name>`). Fix it by recreating the credential with the right subject:
 
-   ```bash
-   az ad app federated-credential create --id <clientId> --parameters '{
-     "name": "github-tiny-llm-jetson-main",
-     "issuer": "https://token.actions.githubusercontent.com",
-     "subject": "repo:SEVT-Logistics-Private-Limited/tiny-llm-jetson:ref:refs/heads/main",
-     "audiences": ["api://AzureADTokenExchange"]
-   }'
-   ```
+```bash
+az ad app federated-credential create --id <clientId> --parameters '{
+  "name": "github-tiny-llm-jetson-main",
+  "issuer": "https://token.actions.githubusercontent.com",
+  "subject": "repo:SEVT-Logistics-Private-Limited/tiny-llm-jetson:ref:refs/heads/main",
+  "audiences": ["api://AzureADTokenExchange"]
+}'
+```
 
-3. Add GitHub Actions secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`.
-4. Run **Actions → Build & Deploy → Run workflow** on `main`. The "Azure Login (OIDC)" step
-   runs and the legacy warning is gone.
-5. Remove the old credential: delete the service principal's client secret in Azure
-   (`az ad app credential list --id <clientId>`, then `az ad app credential delete --id <clientId> --key-id <keyId>`),
-   delete the `AZURE_CREDENTIALS` GitHub secret, and delete the two legacy steps from `deploy.yml`.
+Never add a client secret back to get unblocked; it would be a long-lived credential again.
 
 Least privilege: the principal needs only `AcrPush` on the registry and `Contributor` on the
 container app (or its resource group). Check with
