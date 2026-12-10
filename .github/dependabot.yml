@@ -30,10 +30,16 @@ updates:
       prefix: "deps"
 
   # Base image digest in voice-assistant/Dockerfile (brings Debian security patches).
+  # Only the digest of the same python:3.11-slim tag is updated. A Python version change
+  # (3.11 -> 3.13) is a planned upgrade instead: regenerate the hash lock and re-run the
+  # audits for the new version, and test it in production. 3.11 has security support to 2027-10.
   - package-ecosystem: docker
     directory: /voice-assistant
     schedule:
       interval: weekly
       day: monday
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     commit-message:
       prefix: "docker"
