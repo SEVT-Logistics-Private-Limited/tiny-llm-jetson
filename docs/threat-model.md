@@ -40,7 +40,7 @@ when an item under "Triggers for review" happens.
 | T8 | **Container compromise after an RCE in a dependency** | Runs as uid 10001, never root; only `/var/lib/yodha` and `/tmp` writable; share mounted read-only for that user; no runtime Hub access | Container Apps cannot drop capabilities or make the root filesystem read-only; the CI smoke test proves the image works that way for runtimes that can |
 | T9 | **Supply chain: packages, base image, actions** | Hash-locked requirements, base image by digest, actions by SHA, pip-audit, Trivy, gitleaks, Dependabot, CodeQL | A malicious release that passes review and audits; Dependabot PRs still need a human look |
 | T10 | **Supply chain: models and datasets** | Hub revisions pinned to full commits; `weights_only=True`; no `trust_remote_code`; enforced by a repository-wide test | A pinned commit that was already malicious when pinned |
-| T11 | **CI/CD takeover** | OIDC (no long-lived Azure secret once migrated), least-privilege roles, `persist-credentials: false`, deploy only from `main`, branch ruleset (below) | Until OIDC migration is done, `AZURE_CREDENTIALS` is a long-lived secret; repository admins can bypass review |
+| T11 | **CI/CD takeover** | OIDC (no Azure password in GitHub; tokens last under an hour and only for `main`), least-privilege roles, `persist-credentials: false`, deploy only from `main`, branch ruleset (below) | Repository admins can bypass review; the deploy principal's role scope (see SECURITY.md, least privilege) |
 | T12 | **Data sent to third parties** | Only what a turn needs goes to Gemini/gTTS | Google's processing terms apply; users must be told (product/legal, not code) |
 
 ## Branch protection (`main`)
